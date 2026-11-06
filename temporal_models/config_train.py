@@ -22,10 +22,10 @@ OUT_DIR = REPO / "results" / "temporal_models"
 MODELS = ["lstm", "bilstm", "attention_lstm"]
 MODEL = {
     "layers": 1,
-    "units": 64,                  # design range 16-32
-    "dropout": 0.1,
+    "units": 16,                  # design range 16-32
+    "dropout": 0.0,
     "dense": False,               # extra Dense layer between the LSTM and the output
-    "dense_units": 32,
+    "dense_units": 16,
     "dense_activation": "relu",   # needs a non-linearity: a linear Dense folds into the output layer
     "loss": "mse",
     "metrics": ["mae"],
@@ -36,10 +36,24 @@ MODEL = {
 # the model is then refit from scratch on all 76 samples for that many epochs.
 VAL_ORIGINS = 14
 VAL_GAP = 7                       # H: drop the 7 origins before validation, so no train label day falls inside it
-PRETRAIN_LR = 1e-2
+PRETRAIN_LR = 0.003
 PRETRAIN_BATCH = 32
-PRETRAIN_MAX_EPOCHS = 300
+PRETRAIN_MAX_EPOCHS = 50
 PRETRAIN_PATIENCE = 8
+
+# ----------------------------------------------------------------------------- pre-training search
+# pretrain_search.py scores every combination below on summer validation blocks only (never the stream).
+# Keys: "model" (lstm / bilstm / attention_lstm), "lr", "patience", "batch", "max_epochs", or any MODEL key.
+# Keys left out keep their value from MODEL / PRETRAIN_*. Every value must be a list.
+# "batch" only changes the search; pretrain.pretrain refits with PRETRAIN_BATCH.
+PRETRAIN_GRID = {
+    "model": ["lstm"],
+    "lr": [1e-4, 3e-4, 1e-3, 3e-3, 1e-2],
+    "units": [16, 32, 64, 128],
+    "layers": [1, 2, 3],
+    "dropout": [0.0, 0.1, 0.2],
+}                         
+
 
 # ----------------------------------------------------------------------------- fine-tuning (decision 2)
 WINDOW_N = 42                     # last N labelled samples (label_available <= t); design range 28-60
