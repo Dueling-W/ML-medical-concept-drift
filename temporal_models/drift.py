@@ -63,7 +63,7 @@ def monitor_value(ds, t, mode=cfg.MONITOR, lag=cfg.MONITOR_LAG, forecasts=None):
     """
     Dataset, day t -> the one value KSWIN sees on day t (a float in counts), or None.
 
-    Uses ds["pool"] (summer + stream samples, one per origin, origins 13..356) and ds["scaler"].
+    Uses ds["pool"] (summer + gap + stream samples, one per origin) and ds["input_scaler"].
     Every value must be known on day t.
 
     mode "asof":  the P&I count of day t - lag, as known on day t. Always a value.
@@ -87,7 +87,7 @@ def monitor_value(ds, t, mode=cfg.MONITOR, lag=cfg.MONITOR_LAG, forecasts=None):
         timestep_idx = X.shape[1] - 1 - lag
         scaled_val = X[idx, timestep_idx, 0]
 
-        count_val = data_io.to_counts(scaled_val, ds["scaler"])
+        count_val = data_io.to_counts(scaled_val, ds["input_scaler"])
         return float(count_val)
 
     elif mode == "label":

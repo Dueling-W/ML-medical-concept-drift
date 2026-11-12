@@ -217,7 +217,7 @@ def check_kswin(ds, mod):
 if __name__ == "__main__":
     import drift
 
-    ds = data_io.load_dataset()
+    ds = data_io.load_dataset(cfg.DATASET_ROOTS["v2"] / "all")  # hand values are for the t+7 v2 dataset
     print("== your parts: monitor_value and the four policies ==")
     failed = run_tests(drift, ds)
     print("\n== KSWIN and helpers ==")

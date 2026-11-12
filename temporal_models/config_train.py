@@ -15,15 +15,26 @@ import keras
 REPO = Path(__file__).resolve().parents[1]
 
 # ----------------------------------------------------------------------------- paths
-DATASET_DIR = REPO / "results" / "pi_dataset" / "all"     # dataset.npz, metadata.json, features.csv
+# Forecast target (Week 6 task 4). Each has its own dataset folder, built by build_dataset.py:
+#   "t7"    day t+7 (dataset v2, Weeks 5-6)
+#   "day1"  day t+1;  "week"  sum of days t+1..t+7;  "month"  sum of days t+1..t+30
+# Inputs are the same for every target; only y, its scale and its label delay differ.
+TARGET = "week"
+DATASETS = {"t7": "all", "day1": "all_day1", "week": "all_week", "month": "all_month"}
+# Inputs: "v2" = P&I as-of, weekday, temperature normal (9 channels; Weeks 5-6)
+#         "v3" = v2 + all-cause admissions, census, patient glucose and temperature (13 channels; 2026-11-11)
+DATASET_VERSION = "v3"
+DATASET_ROOTS = {"v2": REPO / "results" / "pi_dataset", "v3": REPO / "results" / "pi_dataset" / "v3"}
+DATASET_DIR = DATASET_ROOTS[DATASET_VERSION] / DATASETS[TARGET]     # dataset.npz, metadata.json, features.csv
 OUT_DIR = REPO / "results" / "temporal_models"
 
 # ----------------------------------------------------------------------------- models (decision 3)
 MODELS = ["lstm", "bilstm", "attention_lstm"]
 MODEL = {
     "layers": 1,
-    "units": 16,                  # design range 16-32
-    "dropout": 0.0,
+    "units": 128,                  # fixed by rule (design doc), not tuned: summer holds no signal (Task 1, 2026-11-09);
+                                  # 16 and 64 are run as a sensitivity check
+    "dropout": 0.2,
     "dense": False,               # extra Dense layer between the LSTM and the output
     "dense_units": 16,
     "dense_activation": "relu",   # needs a non-linearity: a linear Dense folds into the output layer
@@ -40,12 +51,15 @@ PRETRAIN_LR = 0.003
 PRETRAIN_BATCH = 32
 PRETRAIN_MAX_EPOCHS = 50
 PRETRAIN_PATIENCE = 8
+# Targets pre-trained for a fixed number of epochs, with no early-stopping search. The monthly target
+# has 53 summer samples, and a validation gap of 30 (its window) would leave about 9 to train on.
+# Early stopping ended at epochs 1-7 on the daily targets, so 10 is set by that rule, not by stream MAE.
+PRETRAIN_FIXED_EPOCHS = {"month": 10}
 
 # ----------------------------------------------------------------------------- pre-training search
-# pretrain_search.py scores every combination below on summer validation blocks only (never the stream).
-# Keys: "model" (lstm / bilstm / attention_lstm), "lr", "patience", "batch", "max_epochs", or any MODEL key.
-# Keys left out keep their value from MODEL / PRETRAIN_*. Every value must be a list.
-# "batch" only changes the search; pretrain.pretrain refits with PRETRAIN_BATCH.
+# pretrain_search.py (keras tuner Hyperband) draws its choices from these lists; summer samples only.
+# Used keys: "lr", "units", "layers", "dropout" (the dense layer is a tuner Boolean). "model" is not used yet.
+# Run `pretrain_search.py --baselines-only` first: a search is only worth it if ridge beats the flat mean.
 PRETRAIN_GRID = {
     "model": ["lstm"],
     "lr": [1e-4, 3e-4, 1e-3, 3e-3, 1e-2],
@@ -90,12 +104,34 @@ RUN_MATCHED_BUDGET = True         # periodic run with the triggered run's update
 # freshest complete count. (v1 used lag 13, the oldest and most complete partial count.)
 MONITOR = "asof"
 MONITOR_LAG = 7                   # 7..LOOKBACK-1 in v2 (0..6 are always 0)
-KSWIN = {
-    "window_size": 60,            # feasibility setting
-    "stat_size": 14,
-    "alpha": 0.005,
+KSWIN = {                         # chosen by kswin_search.py (Week 6 Task 2, run 20261109_1715);
+    "window_size": 90,            # was 60 / 14 / 0.005 (feasibility setting) through Week 6 Task 1
+    "stat_size": 21,
+    "alpha": 0.001,
 }
 KSWIN_WARMUP = "pretrain"         # feed the summer monitor values before the stream starts
+
+# ----------------------------------------------------------------------------- KSWIN search (Week 6 Task 2)
+# kswin_search.py scores every combination on detection only (never stream MAE). Every value must be a list;
+# combinations with window_size < 2 * stat_size are skipped. Monitor lag stays 7: an older lag only delays.
+#   "asof"  : the freshest complete daily count (day t - 7), what the pipeline uses now
+#   "mean7" : mean of the 7 complete days t-13..t-7. Unusable: neighbouring values share 6 days, so KS
+#             (which assumes independent values) rejects constantly (null rate 1.00 in every setting)
+KSWIN_GRID = {
+    "monitor": ["asof", "mean7"],
+    "window_size": [30, 45, 60, 90],
+    "stat_size": [7, 10, 14, 21],
+    "alpha": [0.001, 0.005, 0.01, 0.05],
+}                                 # 120 valid settings
+KSWIN_SEARCH = {
+    "runs": 100,                  # KSWIN seeds on the real stream, and shuffled (no-drift) streams
+    "onset_window": (12, 1),      # months: an alarm in Dec-Jan is on time; any alarm before Dec counts
+                                  # as early; no alarm in Dec-Jan is a miss
+    # Selection rule -- fix these BEFORE looking at the results. 0.30 / 0.70 picked the current KSWIN
+    # (the only setting to pass); 0.40 / 0.60 was a later exploratory look and did not change the choice.
+    "max_null_rate": 0.30,        # at most this share of shuffled streams may raise any alarm
+    "min_fire_rate": 0.70,        # at least this share of real-stream runs must alarm on time
+}
 
 # ----------------------------------------------------------------------------- seeds (decision 4)
 SEEDS = [0, 1, 2, 3, 4]           # seeds the model init, shuffling and KSWIN's sampling

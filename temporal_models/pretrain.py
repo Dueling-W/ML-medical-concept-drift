@@ -95,12 +95,14 @@ def find_epochs(build_fn, train, val, seed, max_epochs=cfg.PRETRAIN_MAX_EPOCHS,
     return best_epoch, h.history
 
 
-def pretrain(build_fn, pre, seed, weights_path, **search_kw):
+def pretrain(build_fn, pre, seed, weights_path, epochs=None, **search_kw):
     """
     Pre-train samples -> (model, info), and save the model's weights to weights_path.
 
     info = {"best_epoch": int, "search_history": dict, "refit_history": dict, "seconds": float}
     search_kw is passed on to find_epochs (the tests use it for short runs).
+    epochs: a fixed epoch count (cfg.PRETRAIN_FIXED_EPOCHS) skips steps 1-2; best_epoch is then
+    that count and search_history is {"val_loss": []}.
 
     Pseudo-code:
         1. train, val = split_pretrain(pre)
@@ -118,8 +120,11 @@ def pretrain(build_fn, pre, seed, weights_path, **search_kw):
     Check: len(info["refit_history"]["loss"]) == info["best_epoch"]; reloading the saved weights
     into a fresh build_fn model gives the same predictions.
     """
-    train, val = split_pretrain(pre) 
-    best, search_hist = find_epochs(build_fn, train, val, seed, **search_kw)
+    if epochs is None:
+        train, val = split_pretrain(pre)
+        best, search_hist = find_epochs(build_fn, train, val, seed, **search_kw)
+    else:
+        best, search_hist = int(epochs), {"val_loss": []}
     keras.utils.set_random_seed(seed)
     model = build_fn(pre["X"].shape[1:]) 
 

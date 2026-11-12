@@ -14,6 +14,7 @@ Steps (numbers match the design doc); a failed check stops the run and names the
     6  label, split, scale         windows
     7  samples                     windows       -> check_no_leak
     8  save                        dataset.npz, metadata.json, features.csv, series.png
+    9  sum targets (config.TARGETS) windows       -> check_target, one dataset folder per target
 
 Output in <repo>/results/pi_dataset/<era>/:
     dataset.npz     X_/y_/origin_/target_day_/label_available_ for "pretrain" and "stream",
@@ -21,9 +22,16 @@ Output in <repo>/results/pi_dataset/<era>/:
     metadata.json   settings, channel names, scaler, feature lags, sample counts, check results
     features.csv    one row per slot: date, split, raw features, final P&I, label, as-of P&I by k
     series.png      validate.plot_series
+
+Step 9 writes <era>_<target>/ for each target in config.TARGETS (day1, week, month), in the same
+format plus first_day_* and a third set, "gap": windows that straddle Aug -> Sep. Gap samples are
+neither pre-trained on nor scored; they keep every origin in the pool, so the KSWIN monitor is the
+same for every target, and fine-tuning may use them once their labels arrive.
+    --targets day1 week   only these;   --targets none   skip step 9
 """
 import argparse
 import json
+import shutil
 import sys
 from datetime import date
 from pathlib import Path
@@ -50,6 +58,8 @@ def feature_columns(stays):
         "all_cause": lambda: series.daily_count(stays),
         "census": lambda: series.census_at_noon(stays),
         "temp_normal": lambda: features.temperature_normal(),
+        **{name: (lambda c=col: features.daily_stay_mean(*features.stay_values(stays, c))[0])
+           for name, col in config.STAY_FEATURES["columns"].items()},
     }
     out = {}
     for name in config.FEATURES_V1:
@@ -66,11 +76,50 @@ def stop(step, check):
     sys.exit(1)
 
 
+
+def build_target(name, table, table_s, asof_s, label, triangle, scaler, pre_mask, meta, v2_out, out):
+    """
+    Step 9 for one sum target: samples, split, scale, check, save to `out` (same layout as the v2
+    folder; features.csv is copied from v2_out). Returns {set: n} or None if check_target fails.
+    """
+    first, last = config.TARGETS[name]
+    L, D = config.LOOKBACK, config.LABEL_DELAY
+    samples = windows.target_samples(table_s, asof_s, label, first, last, L, D)
+    pre, stream = windows.split_by_window(samples, pre_mask)
+    used = set(pre["origin"].tolist()) | set(stream["origin"].tolist())
+    rows = np.array([o not in used for o in samples["origin"]])
+    gap = {k: (v[rows] if k != "channels" else v) for k, v in samples.items()}
+    pre, stream, (m_y, s_y) = windows.scale_target(pre, stream, scaler["count"], last - first + 1)
+    gap = {**gap, "y_raw": gap["y"], "y": (gap["y"] - m_y) / s_y}
+    sets = {"pretrain": pre, "gap": gap, "stream": stream}
+    if not validate.check_target(sets, triangle, table, scaler, (m_y, s_y), pre_mask, first, last, L, D):
+        return None
+
+    out.mkdir(parents=True, exist_ok=True)
+    arrays = {f"{key}_{s}": smp[key] for s, smp in sets.items()
+              for key in ("X", "y", "y_raw", "origin", "first_day", "target_day", "label_available")}
+    np.savez_compressed(out / "dataset.npz", **arrays)
+    shutil.copy(v2_out / "features.csv", out / "features.csv")
+    sizes = {s: int(len(smp["y"])) for s, smp in sets.items()}
+    t_meta = {**meta,
+              "horizon": last,
+              "target": {"name": name, "first": first, "last": last,
+                         "description": f"sum of the daily P&I count over days t+{first}..t+{last}"},
+              "scaler": {**meta["scaler"], "target": [m_y, s_y],
+                         "note": "count scale applies to pi_asof; target scale (window days x count scale) to y: y_raw = y * sd + mean"},
+              "n_samples": sizes,
+              "checks": {**meta["checks"], "check_target": True}}
+    (out / "metadata.json").write_text(json.dumps(t_meta, indent=2))
+    return sizes
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--era", default=config.ERA, choices=["all", "mv"])
     ap.add_argument("--mimic-dir", default=config.MIMIC_DIR, type=Path)
     ap.add_argument("--out", default=None, type=Path, help="default: results/pi_dataset/<era>")
+    ap.add_argument("--targets", nargs="+", default=list(config.TARGETS),
+                    help=f"sum targets for step 9 (default: all of {list(config.TARGETS)}; 'none' skips)")
     a = ap.parse_args()
     out_root = config.OUT_DIR if config.OUT_DIR.is_absolute() else REPO / config.OUT_DIR
     out = a.out or out_root / a.era
@@ -99,13 +148,19 @@ def main():
     asof = series.asof_matrix(triangle, lookback=L)
 
     print("5. Feature table...")
-    table, feat_meta = features.assemble(feature_columns(stays))
+    raw_columns = feature_columns(stays)
+    table, feat_meta = features.assemble(raw_columns)
+    pre_mask, stream_mask = split_masks(config.PRETRAIN_MONTHS, config.STREAM_START_MONTH)
+    for name in config.STAY_FEATURES["columns"]:     # lag rows before the first known value: summer mean
+        if name in table:
+            table[name] = features.fill_leading(table[name].to_numpy(float), pre_mask)
+    if not validate.check_feature_lags(table, raw_columns, pre_mask, stays):
+        stop(5, "check_feature_lags")
     if not validate.check_asof(asof, pi_final, triangle):
         stop(4, "check_asof")
 
     print("6. Label, split, scale...")
     label = windows.label_series(triangle, D, config.LABEL_TRUNCATE_AT_DELAY)
-    pre_mask, stream_mask = split_masks(config.PRETRAIN_MONTHS, config.STREAM_START_MONTH)
     scale_cols = feat_meta.loc[feat_meta["feature"] != "weekday", "column"].tolist()
     scaler = windows.fit_scaler(table, label, pre_mask, scale_cols)
     if "temp_normal" in scaler["features"] and config.TEMPERATURE["scale_on"] == "full_year":
@@ -144,6 +199,10 @@ def main():
     share_dis = (np.cumsum(discharge_triangle.sum(axis=0)) / discharge_triangle.sum())
     meta = {
         "built": date.today().isoformat(),
+        "dataset_version": config.DATASET_VERSION,
+        "stay_features": {name: {"source_column": col, "csv": str(config.STAY_FEATURES["csv"].relative_to(REPO)),
+                                 "lag": config.FEATURES[name][0]}
+                          for name, col in config.STAY_FEATURES["columns"].items() if name in config.FEATURES_V1},
         "era": a.era,
         "lookback": L, "horizon": H, "label_delay": D,
         "delay_model": config.DELAY_MODEL,
@@ -165,9 +224,21 @@ def main():
         "label_share_of_final": float(label.sum() / pi_final.sum()),
         "share_known_by_delay": {str(d): round(float(share_known[d]), 4) for d in (0, 7, 14, 21, 30, 45, 60)},
         "discharge_share_known_by_delay": {str(d): round(float(share_dis[d]), 4) for d in (0, 7, 14, 21, 30, 45, 60)},
-        "checks": {"check_totals": True, "check_asof": True, "check_no_leak": True},
+        "checks": {"check_totals": True, "check_feature_lags": True, "check_asof": True, "check_no_leak": True},
     }
     (out / "metadata.json").write_text(json.dumps(meta, indent=2))
+
+    targets = [] if a.targets == ["none"] else a.targets
+    if targets:
+        print("9. Sum targets...")
+    for name in targets:
+        if name not in config.TARGETS:
+            raise SystemExit(f"unknown target {name!r}; config.TARGETS has {list(config.TARGETS)}")
+        t_out = out.parent / f"{out.name}_{name}"
+        sizes = build_target(name, table, table_s, asof_s, label, triangle, scaler, pre_mask, meta, out, t_out)
+        if sizes is None:
+            stop(9, f"check_target ({name})")
+        print(f"   {name}: {sizes['pretrain']} pre-train + {sizes['gap']} gap + {sizes['stream']} stream -> {t_out}")
 
     print(f"\nDone: {len(pre['y'])} pre-train + {len(stream['y'])} stream samples, "
           f"X per sample {samples['X'].shape[1:]}, channels {samples['channels']}")

@@ -115,6 +115,49 @@ def check_asof(asof, final, triangle):
     return passed
 
 
+def check_feature_lags(table, raw_columns, pretrain_mask, stays):
+    """
+    Feature table after assemble and fill_leading, the raw {name: (values, lag)} it came from, the
+    pre-train mask, the stays table -> True if every one-column feature is its raw values shifted by
+    its lag, the rows before the first known value hold the summer mean, nothing is NaN, and each
+    patient-level feature equals a daily mean rebuilt here with pandas (not with daily_stay_mean).
+    """
+    rows = []
+    n = len(table)
+    for name, (values, lag) in raw_columns.items():
+        if isinstance(values, pd.DataFrame):            # weekday one-hot: no lag, checked elsewhere
+            continue
+        raw = np.asarray(values, dtype=float)
+        got = table[name].to_numpy(dtype=float)
+        g = 0 if lag is None else int(lag)
+        shifted = np.r_[np.full(g, np.nan), raw[:n - g]]
+        known = ~np.isnan(shifted)
+        wrong = int((~np.isclose(got[known], shifted[known])).sum())
+        rows.append((f"{name}: rows differing from the raw value {g} day(s) earlier", wrong, 0, wrong == 0))
+        if (~known).any():
+            fill = np.nanmean(shifted[pretrain_mask])
+            bad_fill = int((~np.isclose(got[~known], fill)).sum())
+            rows.append((f"{name}: rows before the first known value not the summer mean ({fill:.2f})",
+                         bad_fill, 0, bad_fill == 0))
+        nan = int(np.isnan(got).sum())
+        rows.append((f"{name}: NaN rows", nan, 0, nan == 0))
+
+    stay_csv = pd.read_csv(config.STAY_FEATURES["csv"])
+    for name, col in config.STAY_FEATURES["columns"].items():
+        if name not in raw_columns:
+            continue
+        joined = stays[["ICUSTAY_ID", "admit_slot"]].merge(
+            stay_csv[["icustay_id", col]], left_on="ICUSTAY_ID", right_on="icustay_id", how="inner")
+        joined = joined[(joined["admit_slot"] >= 0) & joined[col].notna()]
+        by_slot = joined.groupby("admit_slot")[col].agg(["mean", "size"]).reindex(range(n))
+        raw = np.asarray(raw_columns[name][0], dtype=float)
+        wrong = int((~np.isclose(raw, by_slot["mean"].to_numpy(), equal_nan=True)).sum())
+        rows.append((f"{name}: daily means differing from a pandas groupby ({len(joined)} stays)", wrong, 0, wrong == 0))
+        few = int(by_slot["size"].fillna(0).lt(10).sum())
+        rows.append((f"{name}: slots with fewer than 10 stays", few, 0, few == 0))
+    return _report("check_feature_lags", rows)
+
+
 def check_no_leak(pre, stream, triangle, features, scaler, pretrain_mask, lookback, horizon, label_delay):
     """
     Pre-train and stream samples (scaled, from windows.split_samples), the reporting triangle,
@@ -146,26 +189,7 @@ def check_no_leak(pre, stream, triangle, features, scaler, pretrain_mask, lookba
                        + (smp["label_available"] != t + horizon + label_delay).sum())
         rows.append((f"{name}: day arithmetic errors", bad_days, 0, bad_days == 0))
 
-        # window days, oldest first: u[i, j] = t_i - L + 1 + j ; k = t - u
-        u = t[:, None] - lookback + 1 + np.arange(lookback)[None, :]
-        k = t[:, None] - u
-        expect_asof = known[u, np.minimum(k, D_max)]
-        got_asof = X[:, :, 0] * s_c + m_c
-        ahead = int((got_asof > expect_asof + 1e-6).sum())
-        wrong = int((~np.isclose(got_asof, expect_asof)).sum())
-        rows.append((f"{name}: as-of inputs above what was known at origin", ahead, 0, ahead == 0))
-        rows.append((f"{name}: as-of inputs differing from triangle", wrong, 0, wrong == 0))
-
-        F = features.to_numpy(dtype=float)
-        got_f = X[:, :, 1:].copy()
-        for j, c in enumerate(feat_cols):
-            if c in scaler["features"]:
-                m, s = scaler["features"][c]
-                got_f[:, :, j] = got_f[:, :, j] * s + m
-        wrong_f = int((~np.isclose(got_f, F[u])).sum()) if feat_cols else 0
-        late = int((u > t[:, None]).sum())
-        rows.append((f"{name}: feature inputs differing from table row (or from after origin)", wrong_f + late, 0,
-                     wrong_f + late == 0))
+        rows += _input_rows(name, smp, known, features, scaler, lookback)
 
         target = smp["target_day"]
         known_at_avail = known[target, min(label_delay, D_max)]
@@ -203,6 +227,94 @@ def check_no_leak(pre, stream, triangle, features, scaler, pretrain_mask, lookba
     rows.append(("origins in both sets", overlap, 0, overlap == 0))
 
     return _report("check_no_leak", rows)
+
+
+def _input_rows(name, smp, known, features, scaler, lookback):
+    """Check rows for the inputs X of one sample set: as-of channel vs the triangle, features vs the table."""
+    X, t = smp["X"], smp["origin"]
+    D_max = known.shape[1] - 1
+    m_c, s_c = scaler["count"]
+    feat_cols = list(features.columns)
+    rows = []
+    # window days, oldest first: u[i, j] = t_i - L + 1 + j ; k = t - u
+    u = t[:, None] - lookback + 1 + np.arange(lookback)[None, :]
+    k = t[:, None] - u
+    expect_asof = known[u, np.minimum(k, D_max)]
+    got_asof = X[:, :, 0] * s_c + m_c
+    ahead = int((got_asof > expect_asof + 1e-6).sum())
+    wrong = int((~np.isclose(got_asof, expect_asof)).sum())
+    rows.append((f"{name}: as-of inputs above what was known at origin", ahead, 0, ahead == 0))
+    rows.append((f"{name}: as-of inputs differing from triangle", wrong, 0, wrong == 0))
+
+    F = features.to_numpy(dtype=float)
+    got_f = X[:, :, 1:].copy()
+    for j, c in enumerate(feat_cols):
+        if c in scaler["features"]:
+            m, s = scaler["features"][c]
+            got_f[:, :, j] = got_f[:, :, j] * s + m
+    wrong_f = int((~np.isclose(got_f, F[u])).sum()) if feat_cols else 0
+    late = int((u > t[:, None]).sum())
+    rows.append((f"{name}: feature inputs differing from table row (or from after origin)", wrong_f + late, 0,
+                 wrong_f + late == 0))
+    return rows
+
+
+def check_target(sets, triangle, features, scaler, target_scale, pretrain_mask, first, last, lookback, label_delay):
+    """
+    One sum target's sample sets {"pretrain", "gap", "stream"} (inputs scaled; y scaled with
+    target_scale; y_raw in counts) -> True if no sample uses anything it could not have known and
+    the split keeps every pre-train label day out of the scored stream.
+
+    Expected values are rebuilt from the triangle, not from windows.window_labels:
+        * day arithmetic: first_day = t+first, target_day = t+last, available = target_day + D
+        * inputs:         as in check_no_leak (as-of vs triangle, features vs table)
+        * labels:         y_raw = sum over the window of each day's count known D days after it
+                          (all of them known by the window's available day); y = scaled y_raw
+        * scale:          target_scale = window days x the daily count scale (pre-train days only)
+        * split:          pre-train windows inside pre-train; stream windows inside the stream;
+                          gap windows straddle; no stream label day is a pre-train label day;
+                          origins in one set only and consecutive across the three
+    """
+    known = np.cumsum(np.asarray(triangle), axis=1)
+    D_max = known.shape[1] - 1
+    day_label = known[:, min(label_delay, D_max)].astype(float)
+    m_y, s_y = target_scale
+    rows = []
+    for name, smp in sets.items():
+        if len(smp["origin"]) == 0:
+            continue
+        t = smp["origin"]
+        bad = int(((t - lookback + 1) < 0).sum() + (smp["first_day"] != t + first).sum()
+                  + (smp["target_day"] != t + last).sum() + (smp["label_available"] != t + last + label_delay).sum())
+        rows.append((f"{name}: day arithmetic errors", bad, 0, bad == 0))
+        rows += _input_rows(name, smp, known, features, scaler, lookback)
+        want = np.array([day_label[a:b + 1].sum() for a, b in zip(smp["first_day"], smp["target_day"])])
+        wrong = int((~np.isclose(smp["y_raw"], want)).sum())
+        rows.append((f"{name}: labels differing from the window sum of the triangle (n={len(t)})", wrong, 0, wrong == 0))
+        unscaled = int((~np.isclose(smp["y"] * s_y + m_y, smp["y_raw"])).sum())
+        rows.append((f"{name}: y not the scaled y_raw", unscaled, 0, unscaled == 0))
+
+    pre, gap, st = sets["pretrain"], sets["gap"], sets["stream"]
+    days = last - first + 1
+    lab = day_label[pretrain_mask]
+    ok_scale = np.isclose(m_y, days * lab.mean()) and np.isclose(s_y, days * (lab.std() or 1.0))
+    rows.append(("target scale = window days x a pre-train-only daily fit", bool(ok_scale), True, bool(ok_scale)))
+
+    pre_out = int((~pretrain_mask[pre["target_day"]]).sum())
+    st_out = int(pretrain_mask[st["first_day"]].sum())
+    gap_bad = int((~pretrain_mask[gap["first_day"]] | pretrain_mask[gap["target_day"]]).sum())
+    rows.append(("pre-train windows reaching into the stream", pre_out, 0, pre_out == 0))
+    rows.append(("stream windows reaching into pre-train", st_out, 0, st_out == 0))
+    rows.append(("gap windows that do not straddle", gap_bad, 0, gap_bad == 0))
+
+    def days(s):
+        return {d for a, b in zip(s["first_day"], s["target_day"]) for d in range(int(a), int(b) + 1)}
+    shared = len(days(pre) & days(st))
+    rows.append(("label days shared by pre-train and stream", shared, 0, shared == 0))
+    origins = np.concatenate([pre["origin"], gap["origin"], st["origin"]])
+    consecutive = bool((np.diff(origins) == 1).all())
+    rows.append(("origins consecutive across pre-train, gap, stream", consecutive, True, consecutive))
+    return _report(f"check_target ({first}..{last})", rows)
 
 
 def plot_series(features, pi_final, label, asof, path, ks=(0, 7, 13)):

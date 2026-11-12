@@ -1,63 +1,46 @@
 """
-pretrain_search.py -- grid search over pre-training settings, scored on the summer samples only.
+pretrain_search.py -- keras tuner (Hyperband) search over pre-training settings, summer samples only.
 
-With the Week 5 settings, early stopping ends after 1-7 epochs and the static model is no better
-than a flat summer mean. This script scores many settings on validation blocks inside the summer,
-so the stream (the test set) never picks a setting.
+Validation is split_pretrain's split: the last VAL_ORIGINS summer samples, with VAL_GAP samples
+dropped before them, so no train label day falls inside the validation inputs. The stream (the
+test set) never picks a setting.
 
-How one setting is scored:
-    folds    rolling-origin splits of the 76 summer samples (make_folds). Each fold trains on
-             everything before a 7-sample gap and validates on the next 14 samples. The last fold
-             is exactly split_pretrain's split.
-    seeds    PRETRAIN_SEARCH["seeds"]; for each fold and seed, pretrain.find_epochs (early stopping)
-    score    validation MAE in counts at the best epoch, next to two baselines on the same block:
-             the train mean, and the train mean per weekday (baselines)
-    summary  mean over folds and seeds; skill = val MAE / flat-mean MAE (below 1 beats the mean)
+Each trial runs EXECUTIONS_PER_TRIAL times from different initial weights, and its score is the
+mean val MAE. The results file lists every trial's score in counts per day, next to two
+baselines on the same validation block: the train mean, and a ridge regression on all inputs.
 
-The summer is close to pure counting noise (SD 0.91 x Poisson), so read every score next to its
-baselines and its seed SD. The val MAE is taken at the epoch picked on the same block, so it is
-a little optimistic, about equally for every setting.
+Run the ridge check before trusting a search. If ridge cannot beat the flat mean, the inputs hold
+no signal the target can use, and the search only ranks noise (Week 6 Task 1: daily t+7 target,
+summer, Nov 2026).
 
-    python temporal_models/pretrain_search.py                       # full grid from config_train
-    python temporal_models/pretrain_search.py --limit 4 --tag smoke # first 4 settings only
+    python temporal_models/pretrain_search.py                    # search, then write the results
+    python temporal_models/pretrain_search.py --baselines-only   # ridge vs mean check only
 
-Output: results/temporal_models/pretrain_search/<tag>/
-    config.json   grid, search settings, every config_train setting, run info
-    rows.csv      one row per setting x fold x seed (appended as it goes)
-    summary.csv   one row per setting, lowest val MAE first
-
-You write: expand_grid, make_folds, score_config, summarize_scores.
-Given:     baselines, split_setting, run_search, main.
-Tests:     python temporal_models/tests/test_pretrain_search.py
+Output: tuning_results/tuning_results_<timestamp>.txt (relative to the working directory)
 """
 import argparse
-import itertools
-import time
-
 import json
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
 import keras
 import keras_tuner as kt
 
 import config_train as cfg
 import data_io
 import models
-from pretrain import take, find_epochs   # call find_epochs by this name: the tests swap in a fake
+from pretrain import split_pretrain
 
-WEEKDAY_CH = slice(1, 8)                 # X channels 1-7: weekday one-hot, Monday first
+EXECUTIONS_PER_TRIAL = 3                 # fits per trial, each from a new init; the score is their mean
+RIDGE_PENALTIES = (1.0, 10.0, 100.0)     # the best of these is the ridge baseline (favours ridge a little)
+BASELINE_BLOCKS = 3                      # rolling validation blocks for the ridge vs mean check
 
 
-def model_builder(hp): 
-
-    ds = data_io.load_dataset()
-    pre = data_io.pretrain_set(ds)
-
-    num_features = pre["X"].shape[2]
-    model = keras.Sequential() 
+def model_builder(hp, num_features):
+    """num_features is fixed with functools.partial in main, so the dataset loads only once."""
+    model = keras.Sequential()
     model.add(keras.layers.Input(shape=(None, num_features)))
 
     # lstm layer, tune units
@@ -87,9 +70,60 @@ def model_builder(hp):
 
     model = models._compile(model, lr=hp_learning_rate, model_cfg=cfg.MODEL)
 
-    return model 
+    return model
 
-def write_test_results(optimal_values, tuner, search_space): 
+
+def baselines(pre, scaler, n_blocks=BASELINE_BLOCKS, penalties=RIDGE_PENALTIES):
+    """
+    MAE in counts per day of two simple forecasts, averaged over n_blocks rolling validation
+    blocks of VAL_ORIGINS samples. Each block trains on every sample before it, minus a VAL_GAP
+    gap; the last block is split_pretrain's split. One 14-sample block is too noisy to decide
+    whether a search is worth running.
+        mean_mae    the train mean of y
+        ridge_mae   ridge regression on every input value (X flattened); the penalty with the
+                    lowest average over the blocks
+    """
+    sd, n = scaler[1], len(pre["y"])
+
+    def design(X):
+        return np.c_[np.ones(len(X)), X.reshape(len(X), -1)]
+
+    mean_maes, ridge_maes = [], {lam: [] for lam in penalties}
+    for k in range(n_blocks):
+        val_start = n - (n_blocks - k) * cfg.VAL_ORIGINS
+        train_end = val_start - cfg.VAL_GAP
+        assert train_end > 0, f"{n_blocks} blocks of {cfg.VAL_ORIGINS} leave block {k} no train samples"
+        tr, va = slice(0, train_end), slice(val_start, val_start + cfg.VAL_ORIGINS)
+        y_tr, y_va = pre["y"][tr], pre["y"][va]
+        mean_maes.append(np.abs(y_va - y_tr.mean()).mean() * sd)
+
+        A, B = design(pre["X"][tr]), design(pre["X"][va])
+        no_penalty_on_intercept = np.eye(A.shape[1])
+        no_penalty_on_intercept[0, 0] = 0
+        for lam in penalties:
+            w = np.linalg.solve(A.T @ A + lam * no_penalty_on_intercept, A.T @ y_tr)
+            ridge_maes[lam].append(np.abs(y_va - B @ w).mean() * sd)
+
+    best = min(penalties, key=lambda lam: np.mean(ridge_maes[lam]))
+    return {"mean_mae": float(np.mean(mean_maes)), "ridge_mae": float(np.mean(ridge_maes[best])),
+            "ridge_penalty": best, "n_blocks": n_blocks,
+            "per_block": [(float(m), float(r)) for m, r in zip(mean_maes, ridge_maes[best])],
+            "last_block_mean_mae": float(mean_maes[-1])}
+
+
+def trial_table(tuner, scaler):
+    """Every finished trial, best first -> list of (val MAE in counts, Hyperband epochs, hyperparameters)."""
+    trials = tuner.oracle.get_best_trials(num_trials=len(tuner.oracle.trials))
+    rows = []
+    for t in trials:
+        if t.score is None:
+            continue
+        hps = {k: v for k, v in t.hyperparameters.values.items() if not k.startswith("tuner/")}
+        rows.append((t.score * scaler[1], t.hyperparameters.values.get("tuner/epochs"), hps))
+    return rows
+
+
+def write_test_results(optimal_values, tuner, search_space, base=None, trials=None):
 
     now = datetime.now()
     timestamp_str = now.strftime("%Y-%m-%d_%H-%M-%S")
@@ -103,10 +137,30 @@ def write_test_results(optimal_values, tuner, search_space):
         f.write(f"KERAS TUNER RUN RESULTS - {now.strftime('%Y-%m-%d %H:%M:%S')}\n")
         f.write("=" * 60 + "\n\n")
 
+        if base is not None:
+            f.write(f"--- RIDGE VS MEAN CHECK (average of {base['n_blocks']} validation blocks, counts per day) ---\n")
+            f.write(f"flat train mean: {base['mean_mae']:.3f}\n")
+            f.write(f"ridge, all inputs (penalty {base['ridge_penalty']:g}): {base['ridge_mae']:.3f}\n")
+            f.write("per block (mean, ridge): "
+                    + ", ".join(f"({m:.2f}, {r:.2f})" for m, r in base["per_block"]) + "\n")
+            if base["ridge_mae"] >= base["mean_mae"]:
+                f.write("NOTE: ridge does not beat the flat mean -- the search below likely ranks noise.\n")
+            f.write("\n")
+
         f.write("--- OPTIMAL HYPERPARAMETERS ---\n")
         for param, value in optimal_values.items():
             f.write(f"{param}: {value}\n")
         f.write("\n")
+
+        if trials:
+            f.write(f"--- ALL TRIALS, best first (val MAE in counts on the last block, mean of "
+                    f"{EXECUTIONS_PER_TRIAL} fits; each fit scored at its best epoch, so a little optimistic) ---\n")
+            if base is not None:
+                f.write(f"flat mean on this block: {base['last_block_mean_mae']:.3f}\n")
+            for score, epochs, hps in trials:
+                vs_mean = f"  ({score - base['last_block_mean_mae']:+.3f} vs mean)" if base is not None else ""
+                f.write(f"{score:.3f}{vs_mean}  epochs {epochs}  {hps}\n")
+            f.write("\n")
 
         f.write("--- SEARCH SPACE / PARAMETER GRID ---\n")
         for hp in tuner.oracle.hyperparameters.space:
@@ -133,33 +187,47 @@ def write_test_results(optimal_values, tuner, search_space):
     print(f"Results successfully saved to {filename}")
 
 
-def main():
+def main(argv=None):
+    p = argparse.ArgumentParser(description="keras tuner search over pre-training settings (summer only)")
+    p.add_argument("--baselines-only", action="store_true", help="print the ridge vs mean check and stop")
+    a = p.parse_args(argv)
+
+    ds = data_io.load_dataset()
+    pre = data_io.pretrain_set(ds)
+    # last 14 samples validate; the 7 before them are dropped so no train label falls inside them
+    train, val = split_pretrain(pre)
+
+    base = baselines(pre, ds["scaler"])
+    print(f"Ridge vs mean, average of {base['n_blocks']} validation blocks: flat mean MAE "
+          f"{base['mean_mae']:.3f}, ridge MAE {base['ridge_mae']:.3f} (penalty {base['ridge_penalty']:g})")
+    if base["ridge_mae"] >= base["mean_mae"]:
+        print("Ridge does not beat the flat mean: the inputs hold little usable signal for this target.")
+    if a.baselines_only:
+        return base
 
     tuner = kt.Hyperband(
-        model_builder,
+        partial(model_builder, num_features=pre["X"].shape[2]),
         objective="val_mae",
         max_epochs=15,
         factor=3,
+        executions_per_trial=EXECUTIONS_PER_TRIAL,
+        seed=0,
         directory='pre_train_out',
         overwrite=True
     )
 
     stop_early = keras.callbacks.EarlyStopping(monitor="val_loss", patience=cfg.PRETRAIN_PATIENCE)
 
+    tuner.search(train["X"], train["y"], validation_data=(val["X"], val["y"]),
+                 epochs=50, callbacks=[stop_early])
 
-    ds = data_io.load_dataset()
-    pre = data_io.pretrain_set(ds)
-
-    tuner.search(pre["X"], pre["y"], epochs=50, validation_split=.15, callbacks=[stop_early])
-
-    best_hps = tuner.get_best_hyperparameters(num_trials=1)[0] 
+    best_hps = tuner.get_best_hyperparameters(num_trials=1)[0]
     optimal_values = best_hps.values
 
     search_space = [hp.get_config() for hp in tuner.oracle.hyperparameters.space]
 
-    write_test_results(optimal_values, tuner, search_space)
-
-
+    write_test_results(optimal_values, tuner, search_space, base=base,
+                       trials=trial_table(tuner, ds["scaler"]))
 
 
 if __name__ == "__main__":

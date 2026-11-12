@@ -1,7 +1,8 @@
 """
-metrics.py -- score the stream logs (step 8 of the design). All errors are in counts per day.
+metrics.py -- score the stream logs (step 8 of the design). Errors are in counts per target window.
 
     monthly_table(daily, ds)          MAE, RMSE, MAE % of the mean, ICMI accuracy by month of target day
+                                      (MAE is per window; score_run adds MAE per day = MAE / window days)
     peak_timing_error(daily)          days between the predicted and actual peak of the 7-day mean
     detection_delay(alarms, ds)       first alarm vs the expected onset (Dec 1) and offset (Mar 1), in weeks
     persistence_log(ds)               daily log of the persistence baseline (optimistic, see below)
@@ -97,13 +98,15 @@ def detection_delay(alarms, ds, onset_month=cfg.EXPECTED_ONSET_MONTH, offset_mon
 
 def persistence_log(ds):
     """
-    Persistence baseline as a daily log: the forecast for day t + 7 is the label count of day t.
-    Optimistic, like the feasibility proxy: day t's count is not actually known until day t + 30.
+    Persistence baseline as a daily log: the forecast for a target window is the same-length
+    window ending on day t (t7 / day1: day t's count; week: days t-6..t; month: days t-29..t).
+    Optimistic, like the feasibility proxy: day t's count is not actually known until day t + 7.
     """
-    st, pool = ds["stream"], ds["pool"]
-    count_on = dict(zip(pool["target_day"].tolist(), pool["y_raw"].tolist()))
+    st = ds["stream"]
+    width = ds["target"]["last"] - ds["target"]["first"] + 1
     t = st["origin"].astype(int)
-    forecast = np.array([count_on[int(x)] for x in t])
+    c = np.concatenate([[0.0], np.cumsum(ds["slot_label"])])
+    forecast = c[t + 1] - c[t + 1 - width]
     return pd.DataFrame({"t": t, "target_day": st["target_day"].astype(int), "forecast": forecast,
                          "actual": st["y_raw"], "abs_error": np.abs(forecast - st["y_raw"])})
 
@@ -115,12 +118,17 @@ def score_run(logs, ds):
     winter = daily[np.isin(ds["slot_month"][daily["target_day"].to_numpy(int)], WINTER_MONTHS)]
     upd = logs.get("updates")
     al = logs.get("alarms")
+    days = ds["target"]["last"] - ds["target"]["first"] + 1      # window length: MAE per day = MAE / days
+    w = _errors(winter)
     out = {
         "mae": tab.loc["all", "mae"],
+        "mae_per_day": tab.loc["all", "mae"] / days,
         "rmse": tab.loc["all", "rmse"],
         "mae_pct": tab.loc["all", "mae_pct"],
-        "mae_dec_feb": _errors(winter)["mae"],
+        "mae_dec_feb": w["mae"],
+        "mae_dec_feb_per_day": w["mae"] / days,
         "acc": tab.loc["all", "acc"],
+        "acc_dec_feb": w["acc"],
         **{k: v for k, v in peak_timing_error(daily).items() if k == "peak_error_days"},
         "n_updates": int(upd["trained"].sum()) if upd is not None else 0,
         "n_skipped": int((~upd["trained"].astype(bool)).sum()) if upd is not None else 0,

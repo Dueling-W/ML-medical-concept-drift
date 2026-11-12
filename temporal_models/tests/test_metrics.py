@@ -134,7 +134,7 @@ def run_tests(mod, ds):
     return results["FAIL"]
 
 
-if __name__ == "__main__":
+if __name__ == "__main__":  # hand values are for the t+7 v2 dataset
     import metrics
 
-    sys.exit(run_tests(metrics, data_io.load_dataset()))
+    sys.exit(run_tests(metrics, data_io.load_dataset(cfg.DATASET_ROOTS["v2"] / "all")))

@@ -15,7 +15,11 @@ from pathlib import Path
 # ----------------------------------------------------------------------------- paths
 MIMIC_DIR = Path("/home/wgirard/Documents/physionet.org/files/mimiciii/1.4/")
 ILINET_CSV = None                       # not used in v1 (see ILINET below)
-OUT_DIR = Path("results/pi_dataset")
+# Dataset versions: v2 (P&I as-of, weekday, temperature normal; Weeks 5-6) lives in results/pi_dataset/<era>*.
+# v3 (2026-11-11) adds all-cause admissions, census and two patient-level features; new channels change X,
+# so v3 gets its own folder and v2 stays reproducible (set DATASET_VERSION = "v2" and the FEATURES switches back).
+DATASET_VERSION = "v3"
+OUT_DIR = Path("results/pi_dataset") / DATASET_VERSION
 
 # ----------------------------------------------------------------------------- cohort
 # Decision 4. "all" = 2001-2012 (weekly SNR 2.68), "mv" = MetaVision 2008-2012 (SNR 1.57).
@@ -36,6 +40,19 @@ STREAM_START_MONTH = 9                  # stream = first September slot to slot 
 LOOKBACK = 14                           # L: days of input per sample
 HORIZON = 7                             # H: forecast day t+7 from origin t
 WRAP_LOOKBACK = False                   # never reach back past slot 0 (late May is stream data)
+
+# ----------------------------------------------------------------------------- targets (Week 6 task 4, 2026-11-11)
+# Each target is the sum of the daily label over days t+first .. t+last (both inclusive), from origin t.
+# Its label is usable once the window's last day is known: t + last + LABEL_DELAY.
+# Sum targets are not smoothed further: summing already cuts counting noise by sqrt(days).
+# HORIZON above (t+7) is the v2 target and stays for the v2 dataset.
+#   pre-train / stream (L=14): day1 82 / 268, week 76 / 262, month 53 / 239; windows that straddle
+#   Aug -> Sep are dropped (see windows.split_by_window)
+TARGETS = {
+    "day1":  (1, 1),                    # next day
+    "week":  (1, 7),                    # sum of the next 7 days
+    "month": (1, 30),                   # sum of the next 30 days
+}
 
 # ----------------------------------------------------------------------------- label rule
 # Decision 1. Target = P&I ICU admissions on day t+H whose hospital discharge came within
@@ -62,15 +79,32 @@ MAX_DELAY = 60                          # reporting-triangle width; longer delay
 #   int        = fixed days after the day it describes
 #   "triangle" = varies by patient; read from the as-of matrix (row t = as known on day t)
 FEATURES = {
-    #  name           lag          in v1
+    #  name           lag          on (v2 had only pi_asof, weekday, temp_normal)
     "pi_asof":      ("triangle",  True),    # P&I count for day t-k as known on day t, k = 0..L-1
     "weekday":      (None,        True),    # one-hot, 7 columns
-    "all_cause":    (0,           False),   # all adult ICU admissions; next to add
-    "census":       (0,           False),   # optional
+    "all_cause":    (0,           True),    # all adult ICU admissions that day (flat: 142-152/day every month)
+    "census":       (0,           True),    # ICU patients present at noon
     "ilinet":       (6,           False),   # see ILINET; lag is days after the MMWR week ends
     "temp_normal":  (None,        True),    # Boston daily mean temperature normal (climatology, see TEMPERATURE)
+    "pt_glucose":   (2,           True),    # patient-level, see STAY_FEATURES: drifts (Dec-Jan peak)
+    "pt_temp":      (2,           True),    # patient-level, see STAY_FEATURES: no seasonal drift (control)
 }
-FEATURES_V1 = [name for name, (_, v1) in FEATURES.items() if v1]
+FEATURES_V1 = [name for name, (_, on) in FEATURES.items() if on]     # the features switched on (name kept from v1)
+
+# ----------------------------------------------------------------------------- patient-level features (added 2026-11-11)
+# Daily mean, over the ICU stays admitted that day, of one per-stay value from the feasibility study's table
+# (data-processing/feasability_reports/seasonal_drift_checks.py: first 48 h of the stay, stays of >= 48 h that
+# pass the MIMIC-III benchmark filters; 21,140 of the 53,359 stays here, ~58 per slot). Joined to this
+# dataset's stays by ICUSTAY_ID, so the age and era rules match the counts.
+#   * all stays, never P&I only: P&I status is not known for 7 days, so a P&I-only mean would leak the label
+#   * lag 2: a stay's first 48 h are complete 2 days after admission (and only then is it known to last 48 h)
+#   * the first `lag` rows have no known value; they get the summer mean (features.fill_leading)
+# Feasibility, all eligible stays, winter vs summer: glucose SMD +0.10 (BH p 2.5e-7; monthly mean 136.6-141.2,
+# peak Dec-Jan), temperature SMD +0.01 (36.89-36.95 C every month): one drifting feature, one control.
+STAY_FEATURES = {
+    "csv": Path(__file__).resolve().parents[2] / "results" / "legacy-drift-results" / "stay_features.csv",
+    "columns": {"pt_glucose": "Glucose__mean", "pt_temp": "Temperature__mean"},
+}
 
 # Day-of-year features stay out: they hand the model the season.
 

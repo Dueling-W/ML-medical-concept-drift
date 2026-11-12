@@ -1,6 +1,7 @@
 """
-Tests for run_experiment.py: a real checkpoint run (lstm, seed 0, every condition + matched budget)
-into a temporary folder, then checks on what it wrote. About 30 s on the GPU.
+Tests for run_experiment.py and results_io.py: a real checkpoint run (lstm, seed 0, every condition
++ matched budget) into a temporary folder, then checks on what it wrote (exactly the aggregated
+files, nothing else) and on reading it back. About 30 s on the GPU.
 
     python temporal_models/tests/test_run_experiment.py
 """
@@ -13,6 +14,7 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import results_io  # noqa: E402
 import run_experiment  # noqa: E402
 
 CONDS = ["static", "monthly", "constant", "triggered", "matched_budget"]
@@ -31,16 +33,14 @@ def run_tests(tmp):
         print(f"{status}  {name}" + (f"\n      {msg}" if msg else ""), flush=True)
 
     out = run_experiment.main(["--checkpoint", "--matched-budget", "--out", str(tmp), "--tag", "a"])
-    logs = {c: run_experiment.load_logs(out / "logs", f"lstm_s0_{c}") for c in CONDS}
+    logs = {r["condition"]: r["logs"] for r in results_io.read_run(out)}
 
     def t_files():
-        want = ["config.json", "per_run.csv", "summary.csv", "summary_table.md", "monthly.csv",
-                "weights/lstm_s0.weights.h5", "weights/lstm_s0_pretrain.json",
-                "figures/forecast_vs_actual_lstm_s0.png", "figures/monthly_mae_lstm.png",
-                "figures/cost_vs_accuracy_lstm.png"]
-        want += [f"logs/lstm_s0_{c}_{p}.csv" for c in CONDS for p in ("daily", "updates", "alarms")]
+        want = ["config.json"] + results_io.FILES
         missing = [w for w in want if not (out / w).exists()]
         assert not missing, f"missing {missing}"
+        written = sorted(str(p.relative_to(out)) for p in out.rglob("*") if p.is_file())
+        assert written == sorted(want), f"extra files: {sorted(set(written) - set(want))}"
 
     def t_config():
         c = json.loads((out / "config.json").read_text())
@@ -59,17 +59,22 @@ def run_tests(tmp):
         assert np.ptp(first) < 1e-4, f"day-89 forecasts differ: {first}"
 
     def t_summary():
-        s = pd.read_csv(out / "summary.csv")
-        assert s.condition.tolist() == CONDS and (s.n_seeds == 1).all(), s[["condition", "n_seeds"]]
+        s = pd.read_csv(out / "results.csv")
+        assert s.condition.tolist() == CONDS and (s.seed == 0).all(), s[["condition", "seed"]]
         mae = {c: logs[c]["daily"]["abs_error"].mean() for c in CONDS}
-        assert np.allclose(s.set_index("condition").loc[CONDS, "mae_mean"], [mae[c] for c in CONDS]), "summary MAE != logs"
-        assert len(pd.read_csv(out / "monthly.csv")) == 5 * 10, "monthly.csv rows (5 runs x 10)"
+        assert np.allclose(s.set_index("condition").loc[CONDS, "mae"], [mae[c] for c in CONDS]), "results MAE != logs"
+        tgt = json.loads((run_experiment.cfg.DATASET_DIR / "metadata.json").read_text()).get("target", {"first": 7, "last": 7})
+        days = tgt["last"] - tgt["first"] + 1
+        assert np.allclose(s["mae_per_day"] * days, s["mae"]), f"MAE per day should be MAE / {days}"
+        assert len(pd.read_csv(out / "monthly.csv")) == 5 * 10, "monthly.csv rows (5 conditions x 10)"
+        md = (out / "summary.md").read_text()
+        assert "Triggered − matched budget" in md and "KSWIN alarms" in md, "summary.md sections"
 
     def t_reproducible():
         out_b = run_experiment.main(["--checkpoint", "--out", str(tmp), "--tag", "b"])
         for c in CONDS[:4]:
             a = logs[c]["daily"]["forecast"].to_numpy()
-            b = run_experiment.load_logs(out_b / "logs", f"lstm_s0_{c}")["daily"]["forecast"].to_numpy()
+            b = {r["condition"]: r["logs"] for r in results_io.read_run(out_b)}[c]["daily"]["forecast"].to_numpy()
             assert np.allclose(a, b, atol=1e-3), f"{c}: rerun differs by up to {np.abs(a - b).max():.4f}"
 
     def t_check_runs_catches():

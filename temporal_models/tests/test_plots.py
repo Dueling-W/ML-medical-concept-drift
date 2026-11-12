@@ -12,6 +12,7 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import config_train as cfg  # noqa: E402
 import data_io  # noqa: E402
 import metrics  # noqa: E402
 import stream  # noqa: E402
@@ -89,10 +90,10 @@ def run_tests(mod, ds, out):
     return results["FAIL"]
 
 
-if __name__ == "__main__":
+if __name__ == "__main__":  # hand values are for the t+7 v2 dataset
     import plots
 
     keep = len(sys.argv) > 1                       # pass a folder to keep the PNGs and look at them
     out = Path(sys.argv[1]) if keep else Path(tempfile.mkdtemp())
     out.mkdir(parents=True, exist_ok=True)
-    sys.exit(run_tests(plots, data_io.load_dataset(), out))
+    sys.exit(run_tests(plots, data_io.load_dataset(cfg.DATASET_ROOTS["v2"] / "all"), out))

@@ -7,6 +7,12 @@ windows.py -- turn the daily tables into training samples.
     make_samples    X (n x L x C), y (n), plus origin, target and label-available day per sample
     split_samples   pre-train set and stream set
 
+Sum targets (Week 6 task 4; config.TARGETS):
+    window_labels   (you write) sum of the label over days t+first .. t+last, per origin
+    split_by_window (you write) pre-train / stream by the whole target window; straddling ones dropped
+    target_samples  (given) make_samples' X and origins + window_labels' y, raw counts
+    scale_target    (given) mean / SD from the pre-train y of one target; keeps y_raw
+
 Start from: forecast_feasibility.py  _x, _fit.
 
 One sample = one origin day t:
@@ -224,3 +230,162 @@ def split_samples(samples, pretrain_mask):
     pre = pretrain_mask[samples["target_day"]] 
     pick = lambda m: {k: (v[m] if k != "channels" else v) for k, v in samples.items()}
     return pick(pre), pick(~pre)
+
+# ----------------------------------------------------------------------------- sum targets (Week 6 task 4)
+def window_labels(label, origins, first, last, label_delay=config.LABEL_DELAY):
+    """
+    Daily label (364, RAW counts), origins (n) -> dict for the target
+    "sum of the label over days t+first .. t+last" (both ends inclusive):
+        y                (n,) float  label[t+first] + ... + label[t+last]
+        first_day        (n,) int    t + first, the window's first day
+        target_day       (n,) int    t + last, the window's last day
+        label_available  (n,) int    t + last + label_delay: the whole window must be known
+    Sum the raw label, not the scaled one: a sum of scaled values is not the scaled sum.
+    Raise ValueError if first < 1, if last < first, or if any window ends past the last day
+    (len(label) - 1); name the first bad origin in the message.
+
+    Pseudo-code:
+        1. check first >= 1 and last >= first
+        2. origins = np.asarray(origins, dtype=int); first_day = origins + first; target_day = origins + last
+        3. if any target_day > len(label) - 1: raise, naming the first such origin
+        4. y[i] = label[first_day[i] : target_day[i] + 1].sum()     (+1: the end is inclusive)
+           (or all at once: c = np.concatenate([[0.0], np.cumsum(label)]); y = c[target_day + 1] - c[first_day])
+        5. label_available = target_day + label_delay
+        6. return the dict (y as float, the three day arrays as int)
+
+    Check by hand: label = np.arange(10.0) (day d has count d), origins [0, 2, 5], first 1, last 3, delay 7
+        windows 1..3, 3..5, 6..8 -> y [6, 12, 21]
+        first_day [1, 3, 6], target_day [3, 5, 8], label_available [10, 12, 15]
+        origin 7 -> window 8..10 ends past day 9 -> ValueError
+    """
+
+    if first < 1:
+        raise ValueError(f"'first' must be >= 1, got {first}")
+    if last < first:
+        raise ValueError(f"'last' must be >= 'first' ({first}), got {last}")
+
+    origins = np.asarray(origins, dtype=int)
+    first_day = origins + first
+    target_day = origins + last
+
+    max_day = len(label) - 1
+    out_of_bounds = target_day > max_day
+    if np.any(out_of_bounds):
+        # Identify the first offending origin
+        first_bad_idx = np.where(out_of_bounds)[0][0]
+        bad_origin = int(origins[first_bad_idx])
+        bad_target = int(target_day[first_bad_idx])
+        raise ValueError(
+            f"Window ends past the last day ({max_day}): "
+            f"first bad origin is {bad_origin} with target_day={bad_target}"
+        )
+
+    label_arr = np.asarray(label, dtype=float)
+    c = np.concatenate([[0.0], np.cumsum(label_arr)])
+    y = c[target_day + 1] - c[first_day]
+
+    label_available = target_day + int(label_delay)
+
+    return {
+        "y": y.astype(float),
+        "first_day": first_day.astype(int),
+        "target_day": target_day.astype(int),
+        "label_available": label_available.astype(int),
+    }
+
+def split_by_window(samples, pretrain_mask):
+    """
+    Samples dict (with first_day and target_day), pre-train mask (364 bool) -> (pretrain dict, stream dict),
+    same keys. A sample goes by its whole target window:
+        pre-train  every window day is pre-train   -> pretrain_mask[target_day]   (the last day)
+        stream     every window day is stream      -> not pretrain_mask[first_day] (the first day)
+        dropped    the window straddles Aug -> Sep
+    Why drop: a straddling window shares most of its days with pre-train windows. Scoring it in
+    the stream would score the model on labels it was pre-trained on (a monthly window starting
+    Aug 2 shares 29 of 30 days with the last pre-train window).
+    The rule needs every pre-train day to come before every stream day: raise ValueError if
+    pretrain_mask is not True on a prefix and False after it.
+    For a one-day target (first_day == target_day) nothing is dropped: same result as split_samples.
+    "channels" is a list, not one row per sample: copy it to both as is.
+
+    Pseudo-code:
+        1. if a True comes after a False in pretrain_mask: raise ValueError
+        2. pre = pretrain_mask[samples["target_day"]]
+        3. stream = ~pretrain_mask[samples["first_day"]]
+        4. pick those rows from every array (as in split_samples), channels unchanged
+        5. return (pre dict, stream dict)
+
+    Check by hand: mask = 5 True then 5 False (days 0..9), 3-day windows with
+        first_day [1, 2, 3, 4, 5, 6], target_day [3, 4, 5, 6, 7, 8]
+        pre-train: target_day <= 4 -> rows 0, 1;  stream: first_day >= 5 -> rows 4, 5;  dropped: rows 2, 3
+    """
+
+    # 1. Validate that pretrain_mask is True on a prefix and False thereafter
+    mask = np.asarray(pretrain_mask, dtype=bool)
+    first_false = np.where(~mask)[0]
+    if len(first_false) > 0 and np.any(mask[first_false[0]:]):
+        bad_idx = int(first_false[0] + np.where(mask[first_false[0]:])[0][0])
+        raise ValueError(
+            f"pretrain_mask must be True on a prefix and False thereafter: "
+            f"found True at day {bad_idx} after first False at day {int(first_false[0])}"
+        )
+
+    # 2. Pre-train: all window days must be pre-train (target_day is in pre-train)
+    pre = mask[samples["target_day"]]
+
+    # 3. Stream: all window days must be stream (first_day is NOT in pre-train)
+    stream = ~mask[samples["first_day"]]
+
+    # 4. Filter every array by those boolean masks; leave 'channels' unchanged
+    pre_dict = {}
+    stream_dict = {}
+
+    for k, v in samples.items():
+        if k == "channels":
+            pre_dict[k] = list(v) if isinstance(v, list) else v
+            stream_dict[k] = list(v) if isinstance(v, list) else v
+        elif isinstance(v, np.ndarray):
+            pre_dict[k] = v[pre]
+            stream_dict[k] = v[stream]
+        elif isinstance(v, list):
+            pre_dict[k] = [item for item, m in zip(v, pre) if m]
+            stream_dict[k] = [item for item, m in zip(v, stream) if m]
+        else:
+            arr = np.asarray(v)
+            pre_dict[k] = arr[pre]
+            stream_dict[k] = arr[stream]
+
+    # 5. Return (pre dict, stream dict)
+    return pre_dict, stream_dict
+
+
+def target_samples(features, asof, label, first, last, lookback=config.LOOKBACK, label_delay=config.LABEL_DELAY):
+    """
+    Scaled feature table and as-of matrix, RAW daily label -> samples for one target (y in raw counts;
+    scale it after the split with scale_target). X and origins come from make_samples with
+    horizon = last, so every window fits inside the year; X does not depend on the target.
+    """
+    s = make_samples(features, asof, label, lookback, last, label_delay)
+    s.update(window_labels(label, s["origin"], first, last, label_delay))
+    return s
+
+
+def scale_target(pre, stream, count_scale, days):
+    """
+    Pre-train and stream samples of one target (y in raw counts), the daily count scale
+    (scaler["count"], fitted on pre-train days) and the window length -> (pre, stream, (mean, sd)).
+    y is scaled in per-day units: (sum / days - daily mean) / daily SD, i.e. mean = days * daily mean
+    and sd = days * daily SD. Returns copies: y is scaled, y_raw keeps the counts.
+
+    Why not each target's own pre-train SD: summer sums of overlapping windows barely vary (monthly
+    SD 10.7, where counting noise alone gives 26), which would put January's monthly sum 11 SDs
+    above the summer mean. In per-day units every target, and the as-of input, sits near +1 in January.
+    """
+    m, s = days * float(count_scale[0]), days * float(count_scale[1])
+    out = []
+    for smp in (pre, stream):
+        smp = dict(smp)
+        smp["y_raw"] = smp["y"]
+        smp["y"] = (smp["y"] - m) / s
+        out.append(smp)
+    return out[0], out[1], (m, s)

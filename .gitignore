@@ -1,0 +1,8 @@
+# Python bytecode caches
+__pycache__/
+pre_train_out/*
+*.pyc
+
+# Pre-trained weights from stream runs (rebuild with run_experiment --save-weights)
+results/temporal_models/*/weights/
+results/temporal_models/_weights_archive/

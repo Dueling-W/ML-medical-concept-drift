@@ -6,7 +6,7 @@ For each model and seed:
     2. for each condition: fresh copy of those weights + new optimizer, KSWIN warmed up on summer,
        a new policy, run_stream; save the three logs
     3. matched budget (if on): a periodic run with the triggered run's update count
-Then: per-run and summary tables (metrics.summarize), monthly tables, and the figures.
+Then results_io.write_run aggregates every seed into a few files and three figures.
 
     python temporal_models/run_experiment.py --checkpoint          # Nov 8: lstm, seed 0, 4 conditions
     python temporal_models/run_experiment.py                       # full grid from config_train
@@ -14,30 +14,26 @@ Then: per-run and summary tables (metrics.summarize), monthly tables, and the fi
 
 Output: results/temporal_models/<tag>/
     config.json            every setting in config_train, plus run info (date, git commit, versions)
-    weights/               <model>_s<seed>.weights.h5 and <model>_s<seed>_pretrain.json
-    logs/                  <model>_s<seed>_<condition>_{daily,updates,alarms}.csv
-    per_run.csv, summary.csv, summary_table.md, monthly.csv
-    figures/               forecast_vs_actual_<model>_s<seed>.png, monthly_mae_<model>.png,
-                           cost_vs_accuracy_<model>.png
+    results.csv, summary.md, monthly.csv, events.csv, daily.csv.gz, figures/ (3)   see results_io.py
+    weights/               only with --save-weights (git-ignored): <model>_s<seed>.weights.h5
 """
 import argparse
 import datetime as dt
 import json
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
 import keras
 
 import config_train as cfg
 import data_io
 import drift
-import metrics
 import models
-import plots
+import results_io
 import pretrain
 import stream
 
@@ -63,15 +59,6 @@ def run_info():
         commit = ""
     return {"started": dt.datetime.now().isoformat(timespec="seconds"), "git_commit": commit,
             "python": sys.version.split()[0], "keras": keras.__version__, "numpy": np.__version__}
-
-
-def save_logs(logs, folder, name):
-    for part in ("daily", "updates", "alarms"):
-        logs[part].to_csv(folder / f"{name}_{part}.csv", index=False)
-
-
-def load_logs(folder, name):
-    return {part: pd.read_csv(folder / f"{name}_{part}.csv") for part in ("daily", "updates", "alarms")}
 
 
 def finetune_settings(condition):
@@ -114,6 +101,7 @@ def main(argv=None):
     ap.add_argument("--tag", help="output folder name (default: 'checkpoint' or a timestamp)")
     ap.add_argument("--out", type=Path, default=cfg.OUT_DIR)
     ap.add_argument("--reuse-weights", action="store_true", help="load saved pre-trained weights if present")
+    ap.add_argument("--save-weights", action="store_true", help="keep the pre-trained weights in <tag>/weights/")
     a = ap.parse_args(argv)
 
     base = cfg.CHECKPOINT if a.checkpoint else {"models": cfg.MODELS, "seeds": cfg.SEEDS,
@@ -126,31 +114,31 @@ def main(argv=None):
     tag = a.tag or ("checkpoint" if a.checkpoint else dt.datetime.now().strftime("%Y%m%d_%H%M"))
 
     out = a.out / tag
-    (out / "weights").mkdir(parents=True, exist_ok=True)
-    (out / "logs").mkdir(exist_ok=True)
-    (out / "figures").mkdir(exist_ok=True)
+    (out / "figures").mkdir(parents=True, exist_ok=True)
+    keep = a.save_weights or a.reuse_weights
+    tmp = None if keep else tempfile.TemporaryDirectory()
+    wdir = out / "weights" if keep else Path(tmp.name)
+    wdir.mkdir(exist_ok=True)
     grid = {"models": model_names, "seeds": seeds, "conditions": conditions, "matched_budget": matched}
     (out / "config.json").write_text(json.dumps({"grid": grid, "settings": settings_snapshot(),
                                                  "run": run_info()}, indent=2))
-    print(f"output: {out}\ngrid: {grid}\n", flush=True)
+    print(f"output: {out}\ntarget: {cfg.TARGET} ({cfg.DATASET_DIR.name})\ngrid: {grid}\n", flush=True)
 
     ds = data_io.load_dataset()
     pre = data_io.pretrain_set(ds)
-    runs = []
+    runs, pretrain_info = [], {}
 
     for model_name in model_names:
         for seed in seeds:
             name = f"{model_name}_s{seed}"
-            weights = out / "weights" / f"{name}.weights.h5"
+            weights = wdir / f"{name}.weights.h5"
             if a.reuse_weights and weights.exists():
                 print(f"[{name}] pre-train: reusing {weights.name}", flush=True)
             else:
                 t0 = time.time()
-                _, info = pretrain.pretrain(models.builder(model_name), pre, seed, weights)
-                info_out = {"best_epoch": info["best_epoch"], "seconds": info["seconds"],
-                            "search_val_loss": info["search_history"]["val_loss"],
-                            "refit_loss": info["refit_history"]["loss"]}
-                (out / "weights" / f"{name}_pretrain.json").write_text(json.dumps(info_out, indent=1))
+                _, info = pretrain.pretrain(models.builder(model_name), pre, seed, weights,
+                                            epochs=cfg.PRETRAIN_FIXED_EPOCHS.get(cfg.TARGET))
+                pretrain_info[(model_name, seed)] = {"best_epoch": info["best_epoch"], "seconds": info["seconds"]}
                 print(f"[{name}] pre-train: best epoch {info['best_epoch']}, {time.time() - t0:.0f}s", flush=True)
 
             by_condition = {}
@@ -160,7 +148,6 @@ def main(argv=None):
                 if condition == "matched_budget":
                     n = int(by_condition["triggered"]["updates"]["trained"].sum())
                 logs, sec = stream_one(ds, weights, model_name, seed, condition, n_updates=n)
-                save_logs(logs, out / "logs", f"{name}_{condition}")
                 by_condition[condition] = logs
                 runs.append({"model": model_name, "condition": condition, "seed": seed, "logs": logs})
                 n_tr = int(logs["updates"]["trained"].sum()) if len(logs["updates"]) else 0
@@ -169,37 +156,10 @@ def main(argv=None):
                       f"alarms {len(logs['alarms'])}  {sec:5.1f}s", flush=True)
             check_runs(by_condition, model_name, seed)
 
-            plots.forecast_vs_actual(by_condition, ds, out / "figures" / f"forecast_vs_actual_{name}.png",
-                                     title=f"{model_name}, seed {seed}")
-
-    score(runs, ds, out, model_names)
+    results_io.write_run(out, runs, ds, pretrain_info, settings=settings_snapshot())
+    if tmp is not None:
+        tmp.cleanup()
     return out
-
-
-def score(runs, ds, out, model_names):
-    """Tables and summary figures from a list of runs."""
-    per_run, summary = metrics.summarize(runs, ds)
-    per_run.to_csv(out / "per_run.csv", index=False)
-    summary.to_csv(out / "summary.csv", index=False)
-    table = metrics.format_summary(summary)
-    (out / "summary_table.md").write_text(table.to_markdown(index=False) if _has_tabulate()
-                                          else table.to_string(index=False))
-    monthly = pd.concat([metrics.monthly_table(r["logs"]["daily"], ds)
-                         .assign(model=r["model"], condition=r["condition"], seed=r["seed"]) for r in runs])
-    monthly.to_csv(out / "monthly.csv", index=False)
-    for m in model_names:
-        plots.monthly_mae(runs, ds, out / "figures" / f"monthly_mae_{m}.png", model=m)
-        plots.cost_vs_accuracy(summary, out / "figures" / f"cost_vs_accuracy_{m}.png", model=m)
-    print("\n" + table.to_string(index=False), flush=True)
-    print(f"\nsaved to {out}", flush=True)
-
-
-def _has_tabulate():
-    try:
-        import tabulate  # noqa: F401
-        return True
-    except ImportError:
-        return False
 
 
 if __name__ == "__main__":

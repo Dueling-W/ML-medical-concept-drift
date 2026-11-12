@@ -11,6 +11,7 @@ import numpy as np
 import keras
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import config_train as cfg  # noqa: E402
 import data_io  # noqa: E402
 import drift  # noqa: E402
 from pretrain import take  # noqa: E402
@@ -232,7 +233,7 @@ def run_tests(mod, ds):
     return results["FAIL"]
 
 
-if __name__ == "__main__":
+if __name__ == "__main__":  # hand values are for the t+7 v2 dataset
     import stream
 
-    sys.exit(run_tests(stream, data_io.load_dataset()))
+    sys.exit(run_tests(stream, data_io.load_dataset(cfg.DATASET_ROOTS["v2"] / "all")))
