@@ -97,7 +97,7 @@ def forecast_vs_actual(logs_by_condition, ds, path, title=None, smooth=7):
         plt.Line2D([], [], color=INK_3, marker="o", linestyle="none", markersize=4, label="actual (daily)"),
         plt.Line2D([], [], color=INK, linewidth=1.4, label=f"actual ({smooth}-day mean)"),
         plt.Line2D([], [], color=INK_2, linewidth=2, label="forecast (condition colour)"),
-        plt.Line2D([], [], color=INK_2, linestyle=(0, (4, 3)), linewidth=1, label="KSWIN alarm"),
+        plt.Line2D([], [], color=INK_2, linestyle=(0, (4, 3)), linewidth=1, label="drift alarm"),
         plt.Line2D([], [], color=INK_2, marker="|", linestyle="none", markersize=8, label="fine-tune"),
     ]
     fig.legend(handles=handles, loc="upper center", ncol=5, frameon=False, fontsize=9,
@@ -269,7 +269,7 @@ def monthly_mae_grid(monthly, path):
 def update_timeline(events, daily, ds, path, smooth=7):
     """
     events (model, seed, condition, t, kind = "alarm" | "update", trained) and the daily logs -> PNG.
-    Top: the actual count per day (trailing mean). Below: one row per model x seed, with KSWIN
+    Top: the actual count per day (trailing mean). Below: one row per model x seed, with drift
     alarms (triangles), triggered updates and matched-budget updates on the day they happened.
     """
     per_day = _days_per_window(ds)
@@ -287,7 +287,7 @@ def update_timeline(events, daily, ds, path, smooth=7):
     _style(ax)
     ax.grid(axis="y", visible=False)
     ax.grid(axis="x", color=GRID, linewidth=0.8)
-    styles = [("alarm", "triggered", dict(marker="v", s=36, color=INK_2), "KSWIN alarm"),
+    styles = [("alarm", "triggered", dict(marker="v", s=36, color=INK_2), "drift alarm"),
               ("update", "triggered", dict(marker="|", s=90, color=COLORS["triggered"], linewidths=2), "triggered update"),
               ("update", "matched_budget", dict(marker="x", s=30, color=COLORS["matched_budget"], linewidths=1.5),
                "matched-budget update")]

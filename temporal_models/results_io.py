@@ -85,13 +85,18 @@ def _md_table(df):
     return head + "".join("| " + " | ".join(str(v) for v in row) + " |\n" for row in df.itertuples(index=False))
 
 
+def _detector_text(settings):
+    kind = settings.get("DETECTOR", "kswin")           # runs before Week 7 had no DETECTOR: KSWIN
+    return f"detector {kind} {settings.get('CUSUM') if kind == 'cusum' else settings.get('KSWIN')}"
+
+
 def _summary_md(results, events, ds, settings=None, tag=""):
     lines = [f"# Run {tag}".rstrip(), ""]
     if settings:
         mdl = settings.get("MODEL", {})
         lines += [f"Target `{ds['target']['name']}` (days t+{ds['target']['first']}..t+{ds['target']['last']}), "
                   f"dataset {settings.get('DATASET_VERSION', 'v2')}; {mdl.get('units')} units, dropout "
-                  f"{mdl.get('dropout')}; KSWIN {settings.get('KSWIN')}; window {settings.get('WINDOW_N')}, "
+                  f"{mdl.get('dropout')}; {_detector_text(settings)}; window {settings.get('WINDOW_N')}, "
                   f"{settings.get('FINETUNE_EPOCHS')} epochs at LR {settings.get('FINETUNE_LR')}; "
                   f"episode {settings.get('EPISODE')}.", ""]
     n_seeds = results.groupby(["model", "condition"]).size().max()
@@ -124,7 +129,7 @@ def _summary_md(results, events, ds, settings=None, tag=""):
                              for (m, s), d in al.groupby(["model", "seed"], sort=False)])
         if rows.groupby("seed")["alarms"].nunique().max() == 1:     # same monitor for every model
             rows = rows.drop_duplicates("seed").assign(model="all models")
-        lines += ["## KSWIN alarms (triggered run; MM-DD)", "", _md_table(rows[["seed", "model", "alarms"]]), ""]
+        lines += ["## Drift alarms (triggered run; MM-DD)", "", _md_table(rows[["seed", "model", "alarms"]]), ""]
     return "\n".join(lines)
 
 

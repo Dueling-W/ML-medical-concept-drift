@@ -214,6 +214,53 @@ def check_kswin(ds, mod):
     return ok
 
 
+def check_detectors(mod):
+    """make_detector on dataset v4 (week): the CUSUM picked by monitor_search, and KSWIN still selectable."""
+    import monitor_search as ms
+    ok = True
+
+    def report(cond, msg):
+        nonlocal ok
+        ok &= bool(cond)
+        print(f"{'PASS' if cond else 'FAIL'}  {msg}")
+
+    v4 = data_io.load_dataset(cfg.DATASET_ROOTS["v4"] / "all_week")
+    d, days = v4["slot_date"], mod.stream_days(v4)
+    mon = {t: mod.monitor_value(v4, t, "asof", 7) for t in days}
+    runs = []
+    for s in cfg.SEEDS:
+        det, warm = mod.make_detector(v4, s, mode="asof", lag=7, kind="cusum", cusum_cfg={"k": 0.5, "h": 8, "rearm_days": 28})
+        al = [(d[t], det.last_dir) for t in days if det.update(mon[t])]
+        runs.append(al)
+    report(isinstance(det, mod.CUSUM) and warm == [], "kind cusum -> CUSUM, no warm-up alarms")
+    report(all(r == runs[0] for r in runs), f"CUSUM alarms identical for seeds {cfg.SEEDS}")
+    want = [("12-26", "up"), ("02-12", "up"), ("04-04", "down")]
+    report(runs[0] == want, f"CUSUM k0.5 h8 r28 on v4: {runs[0]} (monitor_search: {want})")
+    origins, vals = ms.stream_values(v4)
+    first = int(days[0])
+    summer = vals["pi"][origins < first]
+    summer_counts = data_io.to_counts(summer, v4["input_scaler"])
+    fresh, _ = mod.make_detector(v4, 0, mode="asof", lag=7, kind="cusum", cusum_cfg={"k": 0.5, "h": 8, "rearm_days": 28})
+    report(np.isclose(fresh.mean, summer_counts.mean()) and np.isclose(fresh.sd, summer_counts.std()),
+           f"reference = summer monitor mean {summer_counts.mean():.2f}, SD {summer_counts.std():.2f}")
+
+    kc = {"window_size": 90, "stat_size": 21, "alpha": 0.005}
+    det, _ = mod.make_detector(v4, 0, mode="asof", lag=7, kind="kswin", kswin_cfg=kc)
+    got = [int(t) for t in days if det.update(mon[t])]
+    report(isinstance(det, mod.KSWIN) and got == ms.run_detector("kswin", kc, vals["pi"], origins, first, 0),
+           f"kind kswin -> KSWIN, alarms match monitor_search ({[d[t] for t in got]})")
+    for bad, what in [(dict(kind="cusum", mode="error"), "CUSUM with the error monitor (no summer values)"),
+                      (dict(kind="adwin"), "unknown detector kind")]:
+        try:
+            mod.make_detector(v4, 0, **{"mode": "asof", "lag": 7, **bad})
+        except ValueError:
+            report(True, f"raises: {what}")
+        else:
+            report(False, f"should raise: {what}")
+    print("\nDetector checks: all pass" if ok else "\nDetector checks: SOME FAILED")
+    return ok
+
+
 if __name__ == "__main__":
     import drift
 
@@ -222,4 +269,6 @@ if __name__ == "__main__":
     failed = run_tests(drift, ds)
     print("\n== KSWIN and helpers ==")
     ok = check_kswin(ds, drift)
+    print("\n== Detectors on dataset v4 (make_detector) ==")
+    ok = check_detectors(drift) and ok
     sys.exit(failed or not ok)

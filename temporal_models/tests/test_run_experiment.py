@@ -68,7 +68,7 @@ def run_tests(tmp):
         assert np.allclose(s["mae_per_day"] * days, s["mae"]), f"MAE per day should be MAE / {days}"
         assert len(pd.read_csv(out / "monthly.csv")) == 5 * 10, "monthly.csv rows (5 conditions x 10)"
         md = (out / "summary.md").read_text()
-        assert "Triggered − matched budget" in md and "KSWIN alarms" in md, "summary.md sections"
+        assert "Triggered − matched budget" in md and "Drift alarms" in md, "summary.md sections"
 
     def t_reproducible():
         out_b = run_experiment.main(["--checkpoint", "--out", str(tmp), "--tag", "b"])

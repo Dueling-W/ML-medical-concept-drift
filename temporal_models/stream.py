@@ -2,7 +2,7 @@
 stream.py -- the daily stream loop (steps 5-7 of the design). One loop runs every condition.
 
     model    = models.fresh_copy(weights_path, "lstm", (14, 8))         new weights copy + optimizer
-    detector, _ = drift.make_detector(ds, seed)                         KSWIN warmed up on summer
+    detector, _ = drift.make_detector(ds, seed)                         detector (cfg.DETECTOR) warmed up on summer
     policy   = drift.make_policy("triggered", ds)
     logs     = run_stream(model, ds, policy, detector)
     logs["daily"], logs["updates"], logs["alarms"]                       pandas DataFrames
@@ -60,7 +60,8 @@ def run_stream(model, ds, policy, detector, window_n=cfg.WINDOW_N, epochs=cfg.FI
     logs["updates"] one row per day the policy asked to fine-tune:
         t, trained, n_window, first_origin, last_origin, loss, seconds
         (trained False = skipped because the window was unchanged; loss NaN and seconds 0 then)
-    logs["alarms"]  one row per KSWIN alarm:  t, ks_d, ks_p     (detector.last_d, detector.last_p)
+    logs["alarms"]  one row per alarm:  t, ks_d, ks_p     (detector.last_d, detector.last_p;
+                    for CUSUM ks_d is the CUSUM sum that crossed h and ks_p is NaN)
     """
 
     st = ds["stream"]

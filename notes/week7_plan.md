@@ -16,9 +16,9 @@
 | # | Task | Why | Depends on |
 |---|---|---|---|
 | 1 | Aggregate the result files — **done early, 2026-11-12** | Every run added ~270 files to git; now 9 per run | — |
-| 2 | Improve KSWIN timing | December is lost; no fall-off alarm | — (detection only, no model) |
-| 3 | Era split: pre-train on CareVue, stream MetaVision | A static model that has seen a flu season is the meaningful bar | feasibility check first |
-| 4 | Tune fine-tuning (window size, updates per episode) | Last untuned part of the procedure; finishes all fine-tuning choices | 3 (tuning stream) |
+| 2 | Improve KSWIN timing — **done 2026-11-17: replaced by CUSUM** (see section 2, outcome) | December is lost; no fall-off alarm | — (detection only, no model) |
+| 3 | Era split: pre-train on CareVue, stream MetaVision — **dropped 2026-11-17** | A static model that has seen a flu season is the meaningful bar | — |
+| 4 | Tune fine-tuning (window size, updates per episode) — **next** | Last untuned part of the procedure; finishes all fine-tuning choices | a tuning stream (see section 4) |
 | 5 | Robustness run | Final grid with every setting fixed: 3 models, 5 seeds, all conditions | 1–4 |
 
 ## 1. Result files
@@ -51,6 +51,29 @@ tables.
   per-seed logs.
 
 ## 2. KSWIN timing
+
+### Outcome (2026-11-17)
+
+Dataset v4 (P&I stays re-dated along the ILINet trend, `results/pi_dataset/v4/`) replaced the sharp
+December step with a gradual rise: the P&I trend is +4% over summer on Dec 1, +10% on Dec 20 and
++20% on Jan 21, peaking Feb 21. KSWIN on P&I alone then alarmed mostly in February or April.
+
+`temporal_models/monitor_search.py` searched P&I (lag 7), patient glucose and all-cause admissions,
+alone and in pairs, with KSWIN and a two-sided CUSUM (85 settings per stream, 100 real and 100
+shuffled runs; patient temperature as a no-drift control; census left out: autocorrelation 0.77 and
+its own Aug → Sep drop). Rule fixed before results: on time = Nov 1 – Jan 31, Sep–Oct alarms ≤ 20%,
+null ≤ 40%, on-time ≥ 60%.
+
+- No KSWIN setup passes: best on-time rate 0.55, median first alarm Jan 2. A +10% shift is ~0.5 SD of
+  daily counting noise, and a KS test on 14–30 recent values needs ~1 SD.
+- Chosen: **CUSUM on the P&I monitor, k = 0.5, h = 8, re-reference over 28 days after an alarm**
+  (`config_train.DETECTOR = "cusum"`). Alarms **Dec 26 (rise), Feb 12 (rise), Apr 4 (fall-off)**;
+  9% of shuffled no-drift streams alarm; quiet on the temperature control. Deterministic, so every
+  seed sees the same alarms. The fall-off is now marked.
+- Glucose alarms earlier (Dec 17) but was not chosen: only P&I stays were re-dated, so the glucose
+  series still has MIMIC's within-season dates and partly sees the Dec 1 season boundary.
+- Check run (LSTM, seed 0, weekly target): MAE/day triggered 2.05, static 2.45, constant 2.50,
+  matched budget 2.91, with 9 updates. One seed only.
 
 ### Goals (set before looking at results)
 
@@ -105,6 +128,10 @@ goal; a fall-off alarm in late March to early May is likely with a shorter blind
 
 ## 3. Era split: pre-train on CareVue, stream MetaVision
 
+**Dropped 2026-11-17.** With the v4 series, pre-training on the summer now finds learnable structure
+(best pre-train epochs of 15–22 instead of 1), so a summer-only static model is a fairer baseline than
+in Week 6. The notes below are kept for reference.
+
 **Idea.** Pre-train on the full CareVue composite year, including its flu season, then stream the
 MetaVision composite year from June to May. The static model then knows the season, and the
 question becomes how much careful retraining adds to a model that has already seen a flu season.
@@ -157,6 +184,9 @@ Tune what is still at the Week 5 defaults, then freeze the procedure.
   holds.
 - If the era split is not ready, do not tune on the MetaVision or combined stream. Report a
   sensitivity table around the defaults instead.
+- **2026-11-17, era split dropped:** a tuning stream is still needed so the test stream is not
+  tuned on. Option: a second v4 realization (same build, another `SIMULATION["seed"]`): the same
+  ILINet trend with independent counting noise. Tune on it, report on seed 0. To decide.
 - Week 6 hint (exploratory, test stream): 5 updates did not beat 3, and a 14-day delay with
   LR 5e-3 was worse.
 

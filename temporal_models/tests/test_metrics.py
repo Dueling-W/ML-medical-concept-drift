@@ -90,7 +90,7 @@ def run_tests(mod, ds):
         assert d["n_alarms"] == 0 and np.isnan(d["onset_delay_weeks"]), "no alarms -> NaN"
 
     def t_persistence():
-        lab = pd.read_csv(cfg.DATASET_DIR / "features.csv")["label"].to_numpy(float)
+        lab = pd.read_csv(cfg.DATASET_ROOTS["v2"] / "all" / "features.csv")["label"].to_numpy(float)   # same dataset as ds
         t = ds["stream"]["origin"]
         want = np.abs(lab[t + 7] - lab[t]).mean()
         p = mod.persistence_log(ds)

@@ -83,15 +83,23 @@ def run_tests(mod, ds):
                         columns=["name", "null_rate", "fire_rate", "median_delay_days", "early_rate"])
 
     def t_choose_hand():
-        c = mod.choose(rows, 0.2, 0.8)
+        c = mod.choose(rows, 0.2, 0.8, 1.0)              # early limit off
         assert list(c["name"]) == ["c", "a", "e"], f"order {list(c['name'])}, expected ['c', 'a', 'e']"
         assert list(c.index) == [0, 1, 2], f"index {list(c.index)}: reset it"
         assert list(rows["name"]) == list("abcde"), "choose changed the input table"
 
     def t_choose_none():
-        c = mod.choose(rows, 0.01, 0.99)
+        c = mod.choose(rows, 0.01, 0.99, 1.0)
         assert len(c) == 0 and list(c.columns) == list(rows.columns), \
             f"no row passes: expected an empty table with the same columns, got {len(c)} rows"
+
+    def t_choose_early():
+        c = mod.choose(rows, 0.2, 0.8, max_early_rate=0.15)
+        assert list(c["name"]) == ["c", "a"], f"order {list(c['name'])}, expected ['c', 'a'] (e has early 0.2)"
+        c = mod.choose(rows, 0.2, 0.8, max_early_rate=0.2)
+        assert list(c["name"]) == ["c", "a", "e"], f"order {list(c['name'])}: 0.2 is on the limit and passes"
+        c = mod.choose(rows, 0.2, 0.8, 0.0)
+        assert list(c["name"]) == ["c"], f"order {list(c['name'])}: with early 0.0 only rows with early 0 pass"
 
     # ------------------------------------------------------------------ given helpers, real data
     def t_daily_matches_monitor():
@@ -174,6 +182,7 @@ def run_tests(mod, ds):
         ("null_rates: hand values", t_null_hand),
         ("choose: filter, order, ties, limits inclusive", t_choose_hand),
         ("choose: none pass -> empty table", t_choose_none),
+        ("choose: max_early_rate (added 2026-11-17)", t_choose_early),
         ("daily_series / monitor_series (given): match drift.monitor_value", t_daily_matches_monitor),
         ("stream_alarms (given): same alarms as the pipeline, seeds 0-4", t_alarms_match_pipeline),
         ("shuffled (given): same values, new order, reproducible", t_shuffled),

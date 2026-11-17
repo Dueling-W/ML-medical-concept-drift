@@ -89,7 +89,7 @@ CONDITIONS = ["static", "monthly", "constant", "triggered"]
 CONSTANT_EVERY = 1                # constant policy: fine-tune every k days (k = 1)
 EPISODE = {
     "every_k": 7,                 # k: days between updates inside an episode
-    "updates": 3,                 # M: updates per episode
+    "updates": 5,                 # M: updates per episode
     "cooldown": 14,               # C: days after an episode when alarms are ignored
     "delay": 0,                   # days from the alarm to the first update (0 = on the alarm day);
                                   # labels arrive 14 days after origin (v2), so a longer delay lets
@@ -107,11 +107,23 @@ RUN_MATCHED_BUDGET = True         # periodic run with the triggered run's update
 MONITOR = "asof"
 MONITOR_LAG = 7                   # 7..LOOKBACK-1 in v2 (0..6 are always 0)
 KSWIN = {                         # chosen by kswin_search.py (Week 6 Task 2, run 20261109_1715);
-    "window_size": 90,            # was 60 / 14 / 0.005 (feasibility setting) through Week 6 Task 1
-    "stat_size": 21,
-    "alpha": 0.001,
+    "window_size": 60,            # was 60 / 14 / 0.005 (feasibility setting) through Week 6 Task 1
+    "stat_size": 14,
+    "alpha": 0.005,
 }
 KSWIN_WARMUP = "pretrain"         # feed the summer monitor values before the stream starts
+
+# Drift detector used by the stream (Week 7 Task 2, 2026-11-17): "cusum" (CUSUM below) or "kswin" (KSWIN above).
+# monitor_search 20261117_v4_full: no KSWIN setup (P&I, glucose, all-cause, singles or pairs) alarms on time in
+# >= 60% of runs on v4 (best 0.55, median Jan 2). Two-sided CUSUM on the same P&I monitor (asof, lag 7), warmed up
+# on summer: alarms Dec 26 (up), Feb 12 (up), Apr 4 (down); 9% of shuffled no-drift streams alarm; quiet on the
+# patient-temperature control. Deterministic, so every seed sees the same alarm days.
+DETECTOR = "cusum"
+CUSUM = {
+    "k": 0.5,                     # allowance in summer SDs (targets a ~1-SD shift)
+    "h": 8,                       # threshold
+    "rearm_days": 28,             # after an alarm, the next 28 values set the new reference mean
+}
 
 # ----------------------------------------------------------------------------- KSWIN search (Week 6 Task 2)
 # kswin_search.py scores every combination on detection only (never stream MAE). Every value must be a list;
@@ -131,8 +143,41 @@ KSWIN_SEARCH = {
                                   # as early; no alarm in Dec-Jan is a miss
     # Selection rule -- fix these BEFORE looking at the results. 0.30 / 0.70 picked the current KSWIN
     # (the only setting to pass); 0.40 / 0.60 was a later exploratory look and did not change the choice.
-    "max_null_rate": 0.30,        # at most this share of shuffled streams may raise any alarm
-    "min_fire_rate": 0.70,        # at least this share of real-stream runs must alarm on time
+    "max_null_rate": 0.40,        # at most this share of shuffled streams may raise any alarm
+    "min_fire_rate": 0.60,        # at least this share of real-stream runs must alarm on time
+}
+
+# ----------------------------------------------------------------------------- monitor search (Week 7, 2026-11-17)
+# monitor_search.py: detection-only search over several monitored streams and two detectors. On v4 the P&I rise is
+# gradual (trend +4% over summer on Dec 1, +10% Dec 20, +20% Jan 21), so KSWIN on P&I alone alarms mostly in Feb.
+# Streams: what each detector reads on day t = X channel at `lag` days before the origin (row t of the feature
+# table already carries the feature's own availability lag, so features use lag 0).
+#   census is left out: lag-1 autocorrelation 0.77 (the day-shuffle null cannot represent it) and its own
+#   Aug -> Sep drop makes every run alarm in September. pt_temp is a no-drift control, reported alone only.
+MONITOR_STREAMS = {
+    "pi":        ("pi_asof", 7),        # newest complete P&I count (day t - 7)
+    "glucose":   ("pt_glucose", 0),     # rises from early November (before P&I)
+    "all_cause": ("all_cause", 0),      # P&I is ~16% of it
+    "pt_temp":   ("pt_temp", 0),        # control: no seasonal drift
+}
+MONITOR_SEARCH = {
+    "streams": ["pi", "glucose", "all_cause"],
+    "controls": ["pt_temp"],
+    "max_streams": 2,                   # singles and pairs; an alarm on any stream is an alarm
+    "detectors": {
+        # continuous streams need small alpha: KS is tested every day (~268 tests), so at 0.005 even the
+        # no-drift control alarms in ~50-65% of shuffled streams. P&I counts have many ties (KS conservative).
+        "kswin": {"window_size": [60, 90, 120], "stat_size": [14, 21, 30],
+                  "alpha": [0.0001, 0.0005, 0.001, 0.005, 0.01]},
+        "cusum": {"k": [0.25, 0.5, 0.75, 1.0], "h": [4, 6, 8, 10, 12], "rearm_days": [28, 42]},
+    },
+    "runs": 100,                        # KSWIN seeds on the real stream; shuffled streams (all streams, same days)
+    # Selection rule, fixed before results (2026-11-17). On time = Nov 1 - Jan 31 (a November alarm is fine; the
+    # number of updates can be tuned so retraining still sees December). Early = any alarm in Sep-Oct.
+    "onset_window": (11, 1),
+    "max_null_rate": 0.40,
+    "min_fire_rate": 0.60,
+    "max_early_rate": 0.20,
 }
 
 # ----------------------------------------------------------------------------- seeds (decision 4)

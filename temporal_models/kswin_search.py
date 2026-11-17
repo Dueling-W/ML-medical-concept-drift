@@ -126,7 +126,7 @@ def null_rates(alarm_lists):
     }
 
 
-def choose(table, max_null_rate, min_fire_rate):
+def choose(table, max_null_rate, min_fire_rate, max_early_rate):
     """
     Summary table (one row per setting) -> the rows that pass the selection rule, best first:
     null_rate <= max_null_rate and fire_rate >= min_fire_rate (limits inclusive), sorted by
@@ -138,9 +138,14 @@ def choose(table, max_null_rate, min_fire_rate):
         (d, 0.15, 0.70,  5, 0.0)   (e, 0.20, 0.80, 25, 0.2)
         -> b fails null_rate, d fails fire_rate; order c, a (same delay, c has the lower null
            rate), e (0.20 and 0.80 are on the limits, so they pass)
+
+    ADDED 2026-11-17 (monitor_search): a third limit, max_early_rate (required; 1.0 turns it off):
+    also require early_rate <= max_early_rate (inclusive).
+        same rows, max_early_rate=0.15 -> e fails early_rate (0.2); order c, a
+        same rows, max_early_rate=0.2  -> e is on the limit and passes; order c, a, e
     """
 
-    table_filtered = table[(table["null_rate"] <= max_null_rate) & (table["fire_rate"] >= min_fire_rate)]
+    table_filtered = table[(table["null_rate"] <= max_null_rate) & (table["fire_rate"] >= min_fire_rate) & (table["early_rate"] <= max_early_rate)]
 
     sorted_table = table_filtered.sort_values(
         by=["median_delay_days", "null_rate", "early_rate"],
@@ -284,6 +289,7 @@ def main(argv=None):
     out_dir = a.out / a.tag
     out_dir.mkdir(parents=True, exist_ok=True)
     rule = {k: cfg.KSWIN_SEARCH[k] for k in ("max_null_rate", "min_fire_rate")}
+    rule["max_early_rate"] = cfg.KSWIN_SEARCH.get("max_early_rate", 1.0)    # Week 6 rule had no early limit
     (out_dir / "config.json").write_text(json.dumps({
         "search": {"grid": cfg.KSWIN_GRID, "n_settings": len(settings), "runs": a.runs, **rule,
                    "onset_day": ctx["onset"], "window_end": ctx["end"]},

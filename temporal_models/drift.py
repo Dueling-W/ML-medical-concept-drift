@@ -1,5 +1,5 @@
 """
-drift.py -- the KSWIN drift detector, what it watches, and the retraining policies.
+drift.py -- the drift detectors (KSWIN, CUSUM), what they watch, and the retraining policies.
 
 Each stream day t, run_stream does, in this order:
     v     = monitor_value(ds, t, mode, lag, forecasts)        one value, or None if none that day
@@ -10,8 +10,9 @@ A policy answers one question per day, so run_stream never needs to know the con
 should_update must be called once for every stream day, in order (the triggered policy counts days).
 
     You write:  monitor_value, StaticPolicy, MonthlyPolicy, ConstantPolicy, TriggeredPolicy
-    AI wrote:   KSWIN (lifted from feasability_reports/forecast_feasibility.py), make_detector,
-                MatchedBudgetPolicy, make_policy
+    AI wrote:   KSWIN (lifted from feasability_reports/forecast_feasibility.py), CUSUM (Week 7),
+                make_detector, MatchedBudgetPolicy, make_policy
+    config_train.DETECTOR picks the detector ("cusum" since Week 7 Task 2; "kswin" before).
 
 Run `python temporal_models/drift.py` for your toy tests (TODO until filled in) and the KSWIN checks.
 """
@@ -56,6 +57,70 @@ class KSWIN:
             self.w = self.w[-self.ss:]
             return True
         return False
+
+
+    def warm_up(self, values):
+        """Feed pre-stream values; returns the indices (into values) that raised an alarm."""
+        return [i for i, v in enumerate(values) if self.update(v)]
+
+
+# ----------------------------------------------------------------------------- CUSUM (AI, 2026-11-17)
+class CUSUM:
+    """
+    Two-sided CUSUM (Page 1954) on standardized values, for slow mean shifts that KS tests see late.
+    warm_up(values) sets the reference mean and SD (the summer); then each value z = (x - mean) / sd
+    updates   up   = max(0, up   + z - k)      (rise)
+              down = max(0, down - z - k)      (fall)
+    and an alarm is raised when either passes h. After an alarm both sums restart at 0 and the next
+    rearm_days values become the new reference mean (the SD stays the warm-up SD); no alarm can be
+    raised while they are collected. Without that, a level that stays high (all winter) would alarm
+    again every few days. Deterministic: seed is accepted only to match KSWIN's interface.
+
+    k  allowance in SDs: shifts smaller than k are ignored (0.5 targets a 1-SD shift)
+    h  threshold: higher = fewer false alarms, later detection
+    """
+
+    def __init__(self, k=0.5, h=8.0, rearm_days=28, seed=0):
+        self.k, self.h, self.rearm = float(k), float(h), int(rearm_days)
+        self.mean, self.sd = None, None
+        self.up = self.down = 0.0
+        self.collect = []                   # values for the new reference after an alarm
+        self.collecting = False
+        self.n_seen = 0
+        self.last_d, self.last_p = np.nan, np.nan       # last_d = larger of the two sums (for the alarm log)
+        self.last_dir = None                            # "up" or "down" for the last alarm
+
+    def warm_up(self, values):
+        v = np.asarray(values, dtype=float)
+        if len(v) < 2:
+            raise ValueError("CUSUM needs at least 2 warm-up values")
+        self.mean, self.sd = float(v.mean()), float(v.std()) or 1.0
+        self.n_seen += len(v)
+        return []
+
+    def update(self, x):
+        if self.mean is None:
+            raise RuntimeError("call warm_up before update")
+        self.n_seen += 1
+        x = float(x)
+        if self.collecting:
+            self.collect.append(x)
+            if len(self.collect) >= self.rearm:
+                self.mean, self.collect, self.collecting = float(np.mean(self.collect)), [], False
+            return False
+        z = (x - self.mean) / self.sd
+        self.up = max(0.0, self.up + z - self.k)
+        self.down = max(0.0, self.down - z - self.k)
+        self.last_d = max(self.up, self.down)
+        if self.last_d > self.h:
+            self.last_dir = "up" if self.up > self.h else "down"
+            self.up = self.down = 0.0
+            self.collecting = self.rearm > 0
+            return True
+        return False
+
+
+DETECTORS = {"kswin": KSWIN, "cusum": CUSUM}
 
 
 # ----------------------------------------------------------------------------- monitor (you)
@@ -245,19 +310,29 @@ def make_policy(name, ds, n_updates=None):
     raise ValueError(f"unknown condition {name!r}")
 
 
-def make_detector(ds, seed, mode=cfg.MONITOR, lag=cfg.MONITOR_LAG, kswin_cfg=cfg.KSWIN, monitor=None):
+def make_detector(ds, seed, mode=cfg.MONITOR, lag=cfg.MONITOR_LAG, kswin_cfg=cfg.KSWIN, monitor=None,
+                  kind=cfg.DETECTOR, cusum_cfg=cfg.CUSUM):
     """
-    New KSWIN, warmed up on the summer days (origins before the stream), as in design step 4.
+    New detector of `kind` ("kswin" with kswin_cfg, "cusum" with cusum_cfg), warmed up on the summer
+    days (origins before the stream), as in design step 4.
     Returns (detector, warmup_alarms): alarms in summer are returned for the log, not acted on.
-    For mode "error" summer gives no values (nothing was forecast), so the detector starts cold.
-    monitor defaults to monitor_value; the checks pass a reference copy.
+        KSWIN  reads each summer value in turn (an alarm resets its window, as in the stream)
+        CUSUM  takes the summer values as its reference mean and SD (it never alarms in warm-up)
+    For mode "error" summer gives no values (nothing was forecast): KSWIN starts cold; CUSUM needs a
+    reference, so it raises. monitor defaults to monitor_value; the checks pass a reference copy.
     """
     monitor_value_fn = monitor or monitor_value
-    det = KSWIN(**kswin_cfg, seed=seed)
     first = int(stream_days(ds)[0])
-    warm_alarms = []
-    for t in range(int(ds["pool"]["origin"][0]), first):
-        v = monitor_value_fn(ds, t, mode, lag, forecasts={})
-        if v is not None and det.update(v):
-            warm_alarms.append(t)
-    return det, warm_alarms
+    days = range(int(ds["pool"]["origin"][0]), first)
+    values = [(t, monitor_value_fn(ds, t, mode, lag, forecasts={})) for t in days]
+    values = [(t, v) for t, v in values if v is not None]
+    if kind == "kswin":
+        det = KSWIN(**kswin_cfg, seed=seed)
+        return det, [t for t, v in values if det.update(v)]
+    if kind == "cusum":
+        if len(values) < 2:
+            raise ValueError(f"CUSUM needs summer monitor values for its reference; mode {mode!r} gives {len(values)}")
+        det = CUSUM(**cusum_cfg, seed=seed)
+        det.warm_up([v for _, v in values])
+        return det, []
+    raise ValueError(f"unknown detector {kind!r}, expected one of {list(DETECTORS)}")
