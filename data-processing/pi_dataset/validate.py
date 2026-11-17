@@ -3,6 +3,8 @@ validate.py -- checks between pipeline steps. Each check prints a short report a
 True (pass) or False (fail); a failed check sends you back to the step that made the data.
 
     check_totals    after cohort.py: stays and P&I series match the feasibility run
+    check_simulation after simulate.py: re-dated P&I stays keep season x weekday counts (v4)
+    check_simulated_features  after simulate.py: all-cause and census follow the re-dated stays (v4)
     check_asof      after series.py: (to do)
     check_no_leak   after windows.py: (to do)
 """
@@ -12,7 +14,7 @@ import numpy as np
 import pandas as pd
 
 import config
-from composite_calendar import slot_reference
+from composite_calendar import DROPPED, slot_reference
 
 # Feasibility run (results/feas_out/summary.md), adult ICU stays.
 FEASIBILITY = {
@@ -49,6 +51,154 @@ def check_totals(stays, pi_final, era="all", summer_months=(6, 7, 8)):
         rows.append((f"feasibility series ({path.name})", "not found", "-", True))
 
     return _report(f"check_totals (era={era})", rows)
+
+
+def check_simulation(stays, sim, info, max_step=0.02, k_range=(0.8, 1.2)):
+    """
+    Original stays, re-dated stays (simulate.simulate_pi_stays), its info -> True if the simulation
+    kept what MIMIC's date shift preserves and changed nothing else:
+        same stays in the same order; non-P&I and DROPPED stays not moved; admit_slot_orig is the
+        original slot; every P&I stay in the same season and weekday; P&I counts per season x weekday
+        equal (so season totals and weekday counts are too); most P&I stays moved; the trend is
+        smooth (day-to-day change < max_step, around the year) with k inside k_range.
+    """
+    from simulate import season_labels
+
+    ref = slot_reference()
+    season = season_labels(ref["month"].to_numpy())
+    weekday = ref["weekday"].to_numpy()
+    rows = [("stays, same IDs in the same order", len(sim), len(stays),
+             len(sim) == len(stays) and (sim["ICUSTAY_ID"].to_numpy() == stays["ICUSTAY_ID"].to_numpy()).all())]
+
+    pi = stays["pi"].to_numpy(bool)
+    old, new = stays["admit_slot"].to_numpy(int), sim["admit_slot"].to_numpy(int)
+    rows.append(("P&I flags unchanged", int((sim["pi"].to_numpy(bool) != pi).sum()), 0,
+                 (sim["pi"].to_numpy(bool) == pi).all()))
+    rows.append(("admit_slot_orig = original slot", int((sim["admit_slot_orig"].to_numpy(int) != old).sum()), 0,
+                 (sim["admit_slot_orig"].to_numpy(int) == old).all()))
+    moved_other = int((new[~pi] != old[~pi]).sum())
+    rows.append(("non-P&I stays moved", moved_other, 0, moved_other == 0))
+    dropped = old == DROPPED
+    bad_drop = int((new[dropped] != DROPPED).sum() + (new[~dropped] == DROPPED).sum())
+    rows.append(("DROPPED stays moved, or stays moved to DROPPED", bad_drop, 0, bad_drop == 0))
+
+    ok = pi & ~dropped
+    left = int(((season[new[ok]] != season[old[ok]]) | (weekday[new[ok]] != weekday[old[ok]])).sum())
+    rows.append(("P&I stays that changed season or weekday", left, 0, left == 0))
+    cell = lambda slots: np.bincount(season[slots] * 7 + weekday[slots], minlength=28)
+    diff = int(np.abs(cell(new[ok]) - cell(old[ok])).sum())
+    rows.append(("P&I count differences over the 28 season x weekday cells", diff, 0, diff == 0))
+    share = float((new[ok] != old[ok]).mean())
+    rows.append(("share of P&I stays moved", round(share, 3), "> 0.8", share > 0.8))
+
+    from composite_calendar import slot_index
+    land = slot_index(sim["INTIME"])
+    off = int((land != new).sum())
+    rows.append(("stays whose INTIME is not on their admit_slot", off, 0, off == 0))
+    rows.append(("INTIME_orig = original INTIME", int((sim["INTIME_orig"] != stays["INTIME"]).sum()), 0,
+                 (sim["INTIME_orig"] == stays["INTIME"]).all()))
+    shift = sim["shift_days"].to_numpy(int)
+    bad_shift = int(((shift % 7 != 0) | (np.abs(shift) > 7 * 27)).sum() + (shift[~pi] != 0).sum())
+    rows.append(("shifts not whole weeks, over half a year, or on non-P&I stays", bad_shift, 0, bad_shift == 0))
+    for col in ("OUTTIME", "DISCHTIME"):
+        changed = int(((sim[col] - sim["INTIME"]) != (stays[col] - stays["INTIME"])).sum())
+        rows.append((f"stays whose {col} - INTIME changed", changed, 0, changed == 0))
+
+    trend, k = np.asarray(info["trend"], float), np.asarray(info["k"], float)
+    step = float(np.max(np.abs(np.diff(np.r_[trend, trend[0]])) / trend))
+    rows.append(("largest day-to-day trend change", f"{step:.2%}", f"< {max_step:.0%}", step < max_step))
+    rows.append(("scale k range", f"{k.min():.3f}-{k.max():.3f}", f"in {k_range}",
+                 k_range[0] < k.min() and k.max() < k_range[1]))
+    return _report("check_simulation", rows)
+
+
+def check_simulated_features(stays, sim, census_tol=0.005):
+    """
+    Original and re-dated stays -> True if the stay-based features moved with the P&I stays and
+    nothing else changed: all-cause admissions keep their season x weekday counts and differ from
+    the original exactly by (new P&I - original P&I) per day; census patient-days within census_tol
+    of the original (only noons that fall in ISO week 53 can differ); non-P&I census unchanged.
+    Uses series.daily_count and series.census_at_noon, the functions the features are built with.
+    """
+    import series
+    from simulate import season_labels
+
+    ref = slot_reference()
+    cell = season_labels(ref["month"].to_numpy()) * 7 + ref["weekday"].to_numpy()
+    by_cell = lambda v: np.bincount(cell, weights=v, minlength=28)
+    ac_old, ac_new = series.daily_count(stays), series.daily_count(sim)
+    pi_old, pi_new = series.daily_count(stays, "pi"), series.daily_count(sim, "pi")
+    rows = []
+    d = float(np.abs(by_cell(ac_new) - by_cell(ac_old)).sum())
+    rows.append(("all-cause: count differences over season x weekday cells", d, 0, d == 0))
+    d = float(np.abs((ac_new - ac_old) - (pi_new - pi_old)).sum())
+    rows.append(("all-cause change minus P&I change, summed over days", d, 0, d == 0))
+    moved = float(np.abs(ac_new - ac_old).sum())
+    rows.append(("all-cause: admissions moved between days", moved, "> 0", moved > 0))
+
+    c_old, c_new = series.census_at_noon(stays), series.census_at_noon(sim)
+    rel = abs(c_new.sum() - c_old.sum()) / c_old.sum()
+    rows.append(("census: patient-days vs original", f"{c_new.sum():.0f} vs {c_old.sum():.0f} ({rel:.3%})",
+                 f"within {census_tol:.1%}", rel < census_tol))
+    other = ~stays["pi"].to_numpy(bool)
+    d = float(np.abs(series.census_at_noon(sim[other]) - series.census_at_noon(stays[other])).sum())
+    rows.append(("census of non-P&I stays: differences", d, 0, d == 0))
+    d = float(np.abs(series.census_at_noon(sim[~other]) - series.census_at_noon(stays[~other])).sum())
+    rows.append(("census of P&I stays: patient-days moved", d, "> 0", d > 0))
+    return _report("check_simulated_features", rows)
+
+
+def plot_simulation(pi_orig, pi_sim, info, path):
+    """
+    Original vs simulated daily P&I (364 each), simulate info -> PNG at `path`, two panels:
+        1  weekly mean per day: original, simulated, and the ILINet trend (expected count per day)
+        2  mean count by weekday and season, original vs simulated (equal by construction)
+    """
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from simulate import season_labels
+
+    ref = slot_reference()
+    starts = [i for i in range(1, len(ref)) if ref["month"][i] != ref["month"][i - 1]]
+    bounds = [i for i in starts if ref["month"][i] in (9, 12, 3)]
+    wk = np.arange(len(pi_orig)) // 7
+    weekly = lambda v: pd.Series(np.asarray(v, float)).groupby(wk).mean().to_numpy()
+    xw = np.arange(52) * 7 + 3
+
+    fig, axes = plt.subplots(2, 1, figsize=(11, 7.5), gridspec_kw={"height_ratios": [3, 2]})
+    ax = axes[0]
+    ax.step(xw, weekly(pi_orig), where="mid", color="grey", lw=1.3, label="original (MIMIC dates)")
+    ax.step(xw, weekly(pi_sim), where="mid", color="C0", lw=1.6, label="simulated (re-dated along ILINet)")
+    ax.plot(np.arange(len(pi_orig)), info["trend"], color="C1", lw=2,
+            label=f"trend k(d) x ({info['a']:.1f} + {info['b']:.1f} x %ILI)")
+    for b in bounds:
+        ax.axvline(b, color="red", ls="--", lw=0.8)
+    ax.set_xticks(starts)
+    ax.set_xticklabels([ref["date"][i].strftime("%b") for i in starts], fontsize=8)
+    ax.set_xlim(0, len(ref) - 1)
+    ax.set_ylabel("P&I admissions / day (weekly mean)")
+    ax.set_title("P&I series: original vs simulated; season totals and season x weekday counts are equal", fontsize=10)
+    ax.legend(fontsize=8, loc="upper left")
+
+    ax = axes[1]
+    season, weekday = season_labels(ref["month"].to_numpy()), ref["weekday"].to_numpy()
+    names, days = ["Jun-Aug", "Sep-Nov", "Dec-Feb", "Mar-May"], ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+    for s in range(4):
+        x = np.arange(7) + s * 8
+        o = [np.asarray(pi_orig, float)[(season == s) & (weekday == d)].mean() for d in range(7)]
+        n = [np.asarray(pi_sim, float)[(season == s) & (weekday == d)].mean() for d in range(7)]
+        ax.bar(x - 0.2, o, 0.4, color="grey", label="original" if s == 0 else None)
+        ax.bar(x + 0.2, n, 0.4, color="C0", label="simulated" if s == 0 else None)
+        ax.text(x.mean(), 32, names[s], ha="center", fontsize=9)
+    ax.set_xticks(np.concatenate([np.arange(7) + s * 8 for s in range(4)]))
+    ax.set_xticklabels(days * 4, fontsize=7)
+    ax.set_ylabel("mean P&I / day")
+    ax.set_ylim(0, 34)
+    ax.legend(fontsize=8, loc="upper left")
+    fig.tight_layout()
+    fig.savefig(path, dpi=130)
+    plt.close(fig)
 
 
 def check_asof(asof, final, triangle):
@@ -345,6 +495,71 @@ def plot_series(features, pi_final, label, asof, path, ks=(0, 7, 13)):
     ax.set_xticks(starts)
     ax.set_xticklabels([ref["date"][i].strftime("%b") for i in starts], fontsize=8)
     ax.set_xlim(0, len(ref) - 1)
+    fig.tight_layout()
+    fig.savefig(path, dpi=130)
+    plt.close(fig)
+
+
+def plot_ilinet(df, variants, pi_final, seasons, path):
+    """
+    ILINet trend line -> PNG at `path`, three panels over the composite year (ISO week 22 first):
+        1  climatology variants {label: ilinet_climatology output}
+        2  each composite year (week 22 .. week 21) of the seasons used, H1N1 2009 highlighted
+        3  MIMIC P&I per day, weekly mean (pi_final, 364), against the least-squares line a + b * %ILI
+           of each variant: how well the ILINet shape alone explains the composite P&I weeks
+    """
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from io_external import composite_order
+
+    ref = slot_reference()
+    week_ref = ref.iloc[::7].reset_index(drop=True)                  # first slot (Monday) of each composite week
+    starts = [i for i in range(1, 52) if week_ref["month"][i] != week_ref["month"][i - 1]]
+    bounds = [i for i in starts if week_ref["month"][i] in (9, 12, 3)]  # meteorological seasons
+    x = np.arange(52)
+
+    fig, axes = plt.subplots(3, 1, figsize=(11, 10), sharex=True)
+    ax = axes[0]
+    for label, clim in variants.items():
+        ax.plot(x, composite_order(clim)["pct_ili"].to_numpy(), lw=1.8, marker=".", label=label)
+    ax.set_ylabel("%ILI (weighted)")
+    ax.set_title(f"ILINet {config.ILINET['region']}: %ILI by ISO week, seasons {seasons[0]}-{str(seasons[1] + 1)[2:]}",
+                 fontsize=10)
+    ax.legend(fontsize=8, loc="upper left")
+
+    ax = axes[1]
+    wed = df["week_start"] + pd.Timedelta(days=3)
+    iso = wed.dt.isocalendar()
+    d = df.assign(cx=(iso["week"].astype(int) - config.FIRST_ISO_WEEK) % 52,
+                  cyear=np.where(iso["week"] >= config.FIRST_ISO_WEEK, iso["year"], iso["year"] - 1))
+    d = d[(d["season"] >= seasons[0]) & (d["season"] <= seasons[1]) & (iso["week"] <= 52)]
+    for yr, g in d.groupby("cyear"):
+        hot = yr in (2008, 2009)
+        ax.plot(g["cx"], g[config.ILINET["value"]], lw=1.6 if hot else 0.8, alpha=1 if hot else 0.45,
+                color=None if hot else "grey", label=f"{yr}-{str(yr + 1)[2:]}" if hot else None)
+    ax.set_ylabel("%ILI (weighted)")
+    ax.set_title("Each composite year (late May to late May); H1N1 2009 spring and fall waves highlighted", fontsize=10)
+    ax.legend(fontsize=8, loc="upper left")
+
+    ax = axes[2]
+    weekly = pd.Series(pi_final).groupby(np.arange(len(pi_final)) // 7).mean().to_numpy()
+    ax.plot(x, weekly, color="black", lw=1.4, marker=".", label="MIMIC P&I per day (weekly mean)")
+    for label, clim in variants.items():
+        ili = composite_order(clim)["pct_ili"].to_numpy()
+        b, a = np.polyfit(ili, weekly, 1)
+        r2 = 1 - np.sum((weekly - (a + b * ili)) ** 2) / np.sum((weekly - weekly.mean()) ** 2)
+        ax.plot(x, a + b * ili, lw=1.4, label=f"{a:.1f} + {b:.1f} x %ILI ({label}), R2 {r2:.2f}")
+    ax.set_ylabel("P&I admissions / day")
+    ax.set_title("MIMIC composite P&I vs the ILINet shape, linear fit by week (shape check only)", fontsize=10)
+    ax.legend(fontsize=7, loc="upper left")
+
+    for ax in axes:
+        for b_ in bounds:
+            ax.axvline(b_ - 0.5, color="red", ls="--", lw=0.8)
+    axes[-1].set_xticks(starts)
+    axes[-1].set_xticklabels([week_ref["date"][i].strftime("%b") for i in starts], fontsize=8)
+    axes[-1].set_xlim(-0.5, 51.5)
     fig.tight_layout()
     fig.savefig(path, dpi=130)
     plt.close(fig)

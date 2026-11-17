@@ -16,9 +16,11 @@ if __name__ == "__main__":
     # 480: viral pneumonia
     # 466: Acute bronchitis and bronchiolitis
     # 482: other bacterial pneumonia
+    """
     prefixes = tuple(str(i) for i in range(480, 489)) + ("466",) # "480".."488", "466"
     print(prefixes)
-    #prefixes = ("481", "482")
+    """
+    prefixes = ("487", "488")
     flu_hadm = dx.loc[dx.ICD9_CODE.str.startswith(prefixes, na=False), "HADM_ID"].unique()
     adm["month"] = adm.ADMITTIME.dt.month
     adm["flu"] = adm.HADM_ID.isin(flu_hadm)

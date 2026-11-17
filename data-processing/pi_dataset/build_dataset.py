@@ -9,6 +9,7 @@ Usage (from the repo root):
 Steps (numbers match the design doc); a failed check stops the run and names the step to fix:
     2  load tables                 io_mimic
     3  stays table                 cohort        -> check_totals
+    3b simulated P&I dates (v4)    simulate      -> check_simulation   (config.SIMULATE_PI)
     4  daily series, triangle, as-of matrix      series
     5  feature table               features      -> check_asof
     6  label, split, scale         windows
@@ -21,7 +22,9 @@ Output in <repo>/results/pi_dataset/<era>/:
                     y_raw_* (labels in counts), all X and y scaled
     metadata.json   settings, channel names, scaler, feature lags, sample counts, check results
     features.csv    one row per slot: date, split, raw features, final P&I, label, as-of P&I by k
+                    (v4 adds pi_original, the MIMIC-dated count, and pi_trend, the ILINet trend)
     series.png      validate.plot_series
+    simulation.png  validate.plot_simulation (v4 only)
 
 Step 9 writes <era>_<target>/ for each target in config.TARGETS (day1, week, month), in the same
 format plus first_day_* and a third set, "gap": windows that straddle Aug -> Sep. Gap samples are
@@ -42,8 +45,10 @@ import pandas as pd
 import config
 import cohort
 import features
+import io_external
 import io_mimic
 import series
+import simulate
 import validate
 import windows
 from composite_calendar import slot_reference, split_masks
@@ -136,8 +141,23 @@ def main():
     if not validate.check_totals(stays, pi_final, era=a.era):
         stop(3, "check_totals")
 
+    stays_pi, sim_info, pi_original = stays, None, pi_final    # stays_pi: the dates behind the P&I series
+    if config.SIMULATE_PI:
+        print("3b. Simulating P&I dates along the ILINet trend...")
+        first, last = config.ILINET["seasons"][a.era]
+        clim = io_external.ilinet_climatology(io_external.load_ilinet(), seasons=(first, last),
+                                              min_seasons=min(5, last - first + 1))
+        weekly = io_external.composite_order(clim)["pct_ili"].to_numpy()
+        stays_pi, sim_info = simulate.simulate_pi_stays(stays, weekly, seed=config.SIMULATION["seed"])
+        if not validate.check_simulation(stays, stays_pi, sim_info):
+            stop("3b", "check_simulation")
+        if config.SIMULATION["features_follow"] and not validate.check_simulated_features(stays, stays_pi):
+            stop("3b", "check_simulated_features")
+        pi_final = series.daily_count(stays_pi, "pi")
+    stays_feat = stays_pi if config.SIMULATION["features_follow"] else stays
+
     print("4. Daily series, reporting triangle, as-of matrix...")
-    discharge_triangle = series.reporting_triangle(stays[stays["pi"]], max_delay=config.MAX_DELAY)
+    discharge_triangle = series.reporting_triangle(stays_pi[stays_pi["pi"]], max_delay=config.MAX_DELAY)
     if config.DELAY_MODEL == "identification":      # decision 1b: P&I known ID days after admission
         triangle = series.identification_triangle(pi_final, config.IDENTIFICATION_DELAY, config.MAX_DELAY)
     elif config.DELAY_MODEL == "discharge":         # v1: known at discharge coding
@@ -148,13 +168,13 @@ def main():
     asof = series.asof_matrix(triangle, lookback=L)
 
     print("5. Feature table...")
-    raw_columns = feature_columns(stays)
+    raw_columns = feature_columns(stays_feat)
     table, feat_meta = features.assemble(raw_columns)
     pre_mask, stream_mask = split_masks(config.PRETRAIN_MONTHS, config.STREAM_START_MONTH)
     for name in config.STAY_FEATURES["columns"]:     # lag rows before the first known value: summer mean
         if name in table:
             table[name] = features.fill_leading(table[name].to_numpy(float), pre_mask)
-    if not validate.check_feature_lags(table, raw_columns, pre_mask, stays):
+    if not validate.check_feature_lags(table, raw_columns, pre_mask, stays_feat):
         stop(5, "check_feature_lags")
     if not validate.check_asof(asof, pi_final, triangle):
         stop(4, "check_asof")
@@ -188,12 +208,17 @@ def main():
                           "split": np.where(pre_mask, "pretrain", "stream")})
     daily = pd.concat([daily, table.reset_index(drop=True)], axis=1)
     daily["pi_final"] = pi_final
+    if sim_info is not None:
+        daily["pi_original"] = pi_original
+        daily["pi_trend"] = sim_info["trend"]
     daily["label"] = label
     for k in range(L):
         daily[f"pi_asof_k{k}"] = asof[:, k]
     daily.to_csv(out / "features.csv", index=False)
 
     validate.plot_series(table, pi_final, label, asof, out / "series.png")
+    if sim_info is not None:
+        validate.plot_simulation(pi_original, pi_final, sim_info, out / "simulation.png")
 
     share_known = (np.cumsum(triangle.sum(axis=0)) / triangle.sum())
     share_dis = (np.cumsum(discharge_triangle.sum(axis=0)) / discharge_triangle.sum())
@@ -204,6 +229,17 @@ def main():
                                  "lag": config.FEATURES[name][0]}
                           for name, col in config.STAY_FEATURES["columns"].items() if name in config.FEATURES_V1},
         "era": a.era,
+        "simulation": None if sim_info is None else {
+            "rule": "P&I stays re-dated within season x weekday, probability ~ k(d) * (a + b * %ILI(d))",
+            "a": sim_info["a"], "b": sim_info["b"], "seed": sim_info["seed"],
+            "k_range": [float(sim_info["k"].min()), float(sim_info["k"].max())],
+            "season_totals": sim_info["totals"].tolist(), "seasons": [list(m) for m in config.SIMULATION["seasons"]],
+            "ilinet": {"region": config.ILINET["region"], "seasons": list(config.ILINET["seasons"][a.era]),
+                       "stat": config.ILINET["stat"], "keep_2009": config.ILINET["keep_2009"],
+                       "value": config.ILINET["value"]},
+            "share_moved": float((stays_pi["admit_slot"] != stays_pi["admit_slot_orig"])[stays_pi["pi"]].mean()),
+            "features_follow": config.SIMULATION["features_follow"],
+        },
         "lookback": L, "horizon": H, "label_delay": D,
         "delay_model": config.DELAY_MODEL,
         "identification_delay": config.IDENTIFICATION_DELAY if config.DELAY_MODEL == "identification" else None,
@@ -224,7 +260,9 @@ def main():
         "label_share_of_final": float(label.sum() / pi_final.sum()),
         "share_known_by_delay": {str(d): round(float(share_known[d]), 4) for d in (0, 7, 14, 21, 30, 45, 60)},
         "discharge_share_known_by_delay": {str(d): round(float(share_dis[d]), 4) for d in (0, 7, 14, 21, 30, 45, 60)},
-        "checks": {"check_totals": True, "check_feature_lags": True, "check_asof": True, "check_no_leak": True},
+        "checks": {"check_totals": True, "check_feature_lags": True, "check_asof": True, "check_no_leak": True,
+                   **({"check_simulation": True} if sim_info is not None else {}),
+                   **({"check_simulated_features": True} if sim_info is not None and config.SIMULATION["features_follow"] else {})},
     }
     (out / "metadata.json").write_text(json.dumps(meta, indent=2))
 

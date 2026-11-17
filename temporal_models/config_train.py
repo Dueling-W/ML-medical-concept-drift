@@ -23,8 +23,10 @@ TARGET = "week"
 DATASETS = {"t7": "all", "day1": "all_day1", "week": "all_week", "month": "all_month"}
 # Inputs: "v2" = P&I as-of, weekday, temperature normal (9 channels; Weeks 5-6)
 #         "v3" = v2 + all-cause admissions, census, patient glucose and temperature (13 channels; 2026-11-11)
-DATASET_VERSION = "v3"
-DATASET_ROOTS = {"v2": REPO / "results" / "pi_dataset", "v3": REPO / "results" / "pi_dataset" / "v3"}
+#         "v4" = v3 inputs, P&I series simulated along the ILINet trend (2026-11-17; features still on MIMIC dates)
+DATASET_VERSION = "v4"
+DATASET_ROOTS = {"v2": REPO / "results" / "pi_dataset", "v3": REPO / "results" / "pi_dataset" / "v3",
+                 "v4": REPO / "results" / "pi_dataset" / "v4"}
 DATASET_DIR = DATASET_ROOTS[DATASET_VERSION] / DATASETS[TARGET]     # dataset.npz, metadata.json, features.csv
 OUT_DIR = REPO / "results" / "temporal_models"
 

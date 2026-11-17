@@ -14,11 +14,14 @@ from pathlib import Path
 
 # ----------------------------------------------------------------------------- paths
 MIMIC_DIR = Path("/home/wgirard/Documents/physionet.org/files/mimiciii/1.4/")
-ILINET_CSV = None                       # not used in v1 (see ILINET below)
+ILINET_CSV = Path(__file__).resolve().parent / "data" / "ilinet_hhs1.csv"   # io_external.fetch_ilinet (see ILINET)
 # Dataset versions: v2 (P&I as-of, weekday, temperature normal; Weeks 5-6) lives in results/pi_dataset/<era>*.
 # v3 (2026-11-11) adds all-cause admissions, census and two patient-level features; new channels change X,
 # so v3 gets its own folder and v2 stays reproducible (set DATASET_VERSION = "v2" and the FEATURES switches back).
-DATASET_VERSION = "v3"
+# v4 (2026-11-17) = v3 inputs, but P&I stays are re-dated along the ILINet trend within their season and weekday
+# (see SIMULATION); the P&I series and every stay-based feature use the new dates. Set SIMULATE_PI = False and DATASET_VERSION = "v3" to rebuild v3.
+DATASET_VERSION = "v4"
+SIMULATE_PI = True
 OUT_DIR = Path("results/pi_dataset") / DATASET_VERSION
 
 # ----------------------------------------------------------------------------- cohort
@@ -121,6 +124,29 @@ ILINET = {
     "seasons": {"all": (2001, 2011), "mv": (2008, 2011)},   # first year of each season
     "keep_2009": True,
     "lag_after_week_end": 6,
+    # added 2026-11-17 for the P&I trend line (io_external.ilinet_climatology)
+    "delphi_region": "hhs1",            # Delphi Epidata code for HHS Region 1 (CT, ME, MA, NH, RI, VT)
+    "value": "wili",                    # weighted %ILI (state-population weighted); "ili" = unweighted
+    "stat": "median",                   # across seasons, per ISO week: "mean" or "median" (median: typical season;
+                                        # the mean puts an H1N1 hump in Nov and a 2003-04 bump in mid Dec)
+    "pandemic_epiweeks": (200917, 201020),   # H1N1 2009: spring wave to end of the 2009-10 season;
+                                             # dropped only when keep_2009 is False
+}
+
+# ----------------------------------------------------------------------------- P&I simulation (added 2026-11-17)
+# MIMIC shifts dates per patient but keeps the season and weekday, so only two facts about a P&I stay's date are
+# trusted: its meteorological season and its weekday. simulate.py re-dates each P&I stay to a day of the same
+# season and weekday, drawn with probability proportional to the ILINet trend k(d) * (a + b * %ILI(d)):
+#   %ILI(d)  median ILINet climatology (io_external), linear between week midpoints (Thursdays)
+#   a, b     least squares on the 4 season totals (the %ILI amplitude is ~6x summer, P&I only ~1.3x)
+#   k(d)     smooth scale, linear between season midpoints, solved so the expected season totals are exact
+# Season totals and season x weekday counts are kept exactly; counts stay integers (counting noise kept).
+# features_follow: the re-dated stays (INTIME, OUTTIME, DISCHTIME moved by whole weeks, simulate.shift_days) also
+# drive all-cause admissions, census at noon and the patient-level means, so every channel describes the same days.
+SIMULATION = {
+    "seasons": ((6, 7, 8), (9, 10, 11), (12, 1, 2), (3, 4, 5)),    # JJA, SON, DJF, MAM -> labels 0..3
+    "seed": 0,
+    "features_follow": True,            # False = only the P&I series uses the re-dated stays (first v4 build)
 }
 
 # ----------------------------------------------------------------------------- temperature (added 2026-11-04)
