@@ -136,8 +136,8 @@ def main(argv=None):
                 print(f"[{name}] pre-train: reusing {weights.name}", flush=True)
             else:
                 t0 = time.time()
-                _, info = pretrain.pretrain(models.builder(model_name), pre, seed, weights,
-                                            epochs=cfg.PRETRAIN_FIXED_EPOCHS.get(cfg.TARGET))
+                _, info = pretrain.pretrain(models.builder(model_name), pre, seed, weights, ds,
+                                            epochs=cfg.PRETRAIN_FIXED_EPOCHS.get(cfg.TARGET), model_name=model_name)
                 pretrain_info[(model_name, seed)] = {"best_epoch": info["best_epoch"], "seconds": info["seconds"]}
                 print(f"[{name}] pre-train: best epoch {info['best_epoch']}, {time.time() - t0:.0f}s", flush=True)
 

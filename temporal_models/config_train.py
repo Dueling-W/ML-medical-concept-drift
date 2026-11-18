@@ -53,6 +53,7 @@ PRETRAIN_LR = 0.003
 PRETRAIN_BATCH = 32
 PRETRAIN_MAX_EPOCHS = 50
 PRETRAIN_PATIENCE = 8
+PRETRAIN_MIN_EPOCHS = 10
 # Targets pre-trained for a fixed number of epochs, with no early-stopping search. The monthly target
 # has 53 summer samples, and a validation gap of 30 (its window) would leave about 9 to train on.
 # Early stopping ended at epochs 1-7 on the daily targets, so 10 is set by that rule, not by stream MAE.

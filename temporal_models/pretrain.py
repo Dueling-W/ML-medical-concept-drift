@@ -18,11 +18,16 @@ Run `python temporal_models/pretrain.py` for the toy tests (TODO until you fill 
 """
 import time
 
+import matplotlib.pyplot as plt
+import data_io
+
 import numpy as np
 import keras
 from pathlib import Path
 
 import config_train as cfg
+
+import datetime as dt
 
 
 def take(samples, idx):
@@ -65,7 +70,7 @@ def split_pretrain(pre, val_origins=cfg.VAL_ORIGINS, gap=cfg.VAL_GAP):
     return take(pre, train_idx), take(pre, val_idx)
 
 
-def find_epochs(build_fn, train, val, seed, max_epochs=cfg.PRETRAIN_MAX_EPOCHS,
+def find_epochs(build_fn, train, val, seed, ds, model_name="None", max_epochs=cfg.PRETRAIN_MAX_EPOCHS,
                 patience=cfg.PRETRAIN_PATIENCE, batch_size=cfg.PRETRAIN_BATCH):
     """
     Epoch search: fit on train with early stopping on val -> (best_epoch, history dict).
@@ -92,10 +97,45 @@ def find_epochs(build_fn, train, val, seed, max_epochs=cfg.PRETRAIN_MAX_EPOCHS,
     h = model.fit(train["X"], train["y"], validation_data=(val["X"], val["y"]), epochs=max_epochs, batch_size=batch_size, callbacks=[early], shuffle=True, verbose=0) # silent 
     loss = h.history["val_loss"]
     best_epoch = int(np.argmin(loss)) + 1 # best stopping epoch is when validation loss is lowest
+
+    # just save lstm pre-train (for an example)
+    if(model_name == "lstm"):
+        time_now = dt.datetime.now().isoformat(timespec="seconds") 
+        filename = f'{model_name}_pretrain_' + str(time_now)
+        history_graph(h, filename, ds)
+
+
     return best_epoch, h.history
 
 
-def pretrain(build_fn, pre, seed, weights_path, epochs=None, **search_kw):
+def history_graph(history, filename, ds):
+
+    title = 'Model Pre-Training'
+    fig = plt.figure()
+    #fig.suptitle(title, fontsize=14, fontweight='bold')
+    ax1 = fig.add_subplot(2,1,1)
+    ax1.plot(history.history['loss'])
+    ax1.plot(history.history['val_loss'])
+    ax1.set_ylabel('Loss')
+    ax1.legend(['train', 'validation'], loc='upper right')
+    ax1.set_title(title, fontsize=14, fontweight='bold')
+
+    sd = ds["scaler"][1]                                  # target SD in counts (weekly: 31.9)
+    mae_counts = np.asarray(history.history["mae"]) * sd
+    val_mae_counts = np.asarray(history.history["val_mae"]) * sd
+
+    ax2 = fig.add_subplot(2,1,2)
+    ax2.plot(mae_counts)
+    ax2.plot(val_mae_counts)
+    ax2.set_xlabel('Epoch')
+    ax2.set_ylabel('MAE (patients)')
+    ax2.legend(['train', 'validation'], loc='upper right')
+
+    graph_name = f'{filename}.png'
+    plt.savefig(f'results/pretrain_graphs/{graph_name}')
+
+
+def pretrain(build_fn, pre, seed, weights_path, ds, epochs=None, model_name=None, **search_kw):
     """
     Pre-train samples -> (model, info), and save the model's weights to weights_path.
 
@@ -103,30 +143,18 @@ def pretrain(build_fn, pre, seed, weights_path, epochs=None, **search_kw):
     search_kw is passed on to find_epochs (the tests use it for short runs).
     epochs: a fixed epoch count (cfg.PRETRAIN_FIXED_EPOCHS) skips steps 1-2; best_epoch is then
     that count and search_history is {"val_loss": []}.
-
-    Pseudo-code:
-        1. train, val = split_pretrain(pre)
-        2. best, search_hist = find_epochs(build_fn, train, val, seed, **search_kw)
-        3. keras.utils.set_random_seed(seed); model = build_fn(pre["X"].shape[1:])
-           (a fresh model, so the refit starts from the same init as the search)
-        4. t0 = time.time()
-           h = model.fit(all pre X, all pre y, epochs=best, batch_size=cfg.PRETRAIN_BATCH,
-                         shuffle=True, verbose=0)                  (no validation data)
-           seconds = time.time() - t0
-        5. make weights_path's folder if needed; model.save_weights(weights_path)
-           (Keras 3 wants the name to end in ".weights.h5")
-        6. return model, info dict
-
-    Check: len(info["refit_history"]["loss"]) == info["best_epoch"]; reloading the saved weights
-    into a fresh build_fn model gives the same predictions.
     """
+
     if epochs is None:
         train, val = split_pretrain(pre)
-        best, search_hist = find_epochs(build_fn, train, val, seed, **search_kw)
+        best, search_hist = find_epochs(build_fn, train, val, seed, ds, model_name, **search_kw)
     else:
         best, search_hist = int(epochs), {"val_loss": []}
     keras.utils.set_random_seed(seed)
     model = build_fn(pre["X"].shape[1:]) 
+
+    # add minimum epochs (seed outlier fix)
+    best = best if best >= cfg.PRETRAIN_MIN_EPOCHS else cfg.PRETRAIN_MIN_EPOCHS
 
     t0 = time.time()
     h = model.fit(pre["X"], pre["y"], epochs=best, batch_size=cfg.PRETRAIN_BATCH, shuffle=True, verbose=0)
