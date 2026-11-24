@@ -90,12 +90,14 @@ CONDITIONS = ["static", "monthly", "constant", "triggered"]
 CONSTANT_EVERY = 1                # constant policy: fine-tune every k days (k = 1)
 EPISODE = {
     "every_k": 7,                 # k: days between updates inside an episode
-    "updates": 5,                 # M: updates per episode
+    "updates": 3,                 # M: updates per episode
     "cooldown": 14,               # C: days after an episode when alarms are ignored
     "delay": 0,                   # days from the alarm to the first update (0 = on the alarm day);
-                                  # labels arrive 14 days after origin (v2), so a longer delay lets
-                                  # the episode train on more post-shift labels
+    "err_window": 7,
+    "rec_thresh": None            
 }
+THRESH_DAYS = 60                  # how many days to use for rec_thresh (needs to be pre-alarms)
+ERR_MULTIPLIER = 1                # by how much to multiply Sep-Oct MAE, lower = more training
 RUN_MATCHED_BUDGET = True         # periodic run with the triggered run's update count, spaced evenly
 
 # ----------------------------------------------------------------------------- drift monitor (decision 1)
@@ -122,7 +124,7 @@ KSWIN_WARMUP = "pretrain"         # feed the summer monitor values before the st
 DETECTOR = "cusum"
 CUSUM = {
     "k": 0.5,                     # allowance in summer SDs (targets a ~1-SD shift)
-    "h": 8,                       # threshold
+    "h": 4,                       # threshold
     "rearm_days": 28,             # after an alarm, the next 28 values set the new reference mean
 }
 

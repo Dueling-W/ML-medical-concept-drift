@@ -16,6 +16,8 @@ should_update must be called once for every stream day, in order (the triggered 
 
 Run `python temporal_models/drift.py` for your toy tests (TODO until filled in) and the KSWIN checks.
 """
+import collections
+
 import numpy as np
 from scipy.stats import ks_2samp
 import pandas as pd
@@ -190,7 +192,7 @@ class StaticPolicy:
     """Never fine-tunes. Pseudo-code: should_update returns False."""
     name = "static"
 
-    def should_update(self, t, alarm):
+    def should_update(self, t, alarm, err=None):
         return False
 
 
@@ -203,7 +205,7 @@ class MonthlyPolicy:
     def __init__(self, slot_month):
         self.slot_month = slot_month 
 
-    def should_update(self, t, alarm):
+    def should_update(self, t, alarm, err=None):
 
         if(self.slot_month[t] != self.slot_month[t - 1]): # fire only when current slot_month is different from prior
             return True 
@@ -221,7 +223,7 @@ class ConstantPolicy:
         self.first_day = first_day 
         self.every = every 
 
-    def should_update(self, t, alarm):
+    def should_update(self, t, alarm, err=None):
 
         if t < self.first_day:
             return False 
@@ -244,7 +246,8 @@ class TriggeredPolicy:
     name = "triggered"
 
     def __init__(self, every_k=cfg.EPISODE["every_k"], updates=cfg.EPISODE["updates"],
-                 cooldown=cfg.EPISODE["cooldown"], delay=cfg.EPISODE["delay"]):
+                 cooldown=cfg.EPISODE["cooldown"], delay=cfg.EPISODE["delay"], 
+                 err_window = cfg.EPISODE["err_window"], rec_thresh=cfg.EPISODE["rec_thresh"]):
         self.every_k = every_k
         self.updates = updates
         self.cooldown = cooldown
@@ -254,8 +257,15 @@ class TriggeredPolicy:
         self.next_update = None 
         self.cooldown_until = None
         self.done = 0
+        self.err_window = err_window
+        self.rec_thresh = rec_thresh
+        self.err_buf = collections.deque(maxlen=err_window)
 
-    def should_update(self, t, alarm):
+    def should_update(self, t, alarm, err=None):
+
+        # append error if available (always)
+        if err is not None:
+            self.err_buf.append(err)
 
         if self.state == "cooldown" and t > self.cooldown_until: 
             self.state = "watching"
@@ -265,8 +275,15 @@ class TriggeredPolicy:
             self.next_update = t + self.delay
             self.episodes += 1
         if self.state == "adapting" and t == self.next_update:
+            rolling_mae = float(np.mean(self.err_buf)) if len(self.err_buf) > 0 else np.inf
+            if self.done > 0 and self.rec_thresh is not None and rolling_mae <= self.rec_thresh:
+                self.state = "cooldown"
+                self.cooldown_until = t + self.cooldown
+                return False
+            
             self.done += 1
-            self.next_update = t + self.every_k 
+            self.next_update = t + self.every_k
+
             if self.done == self.updates: 
                 self.state = "cooldown"
                 self.cooldown_until = t + self.cooldown
@@ -284,7 +301,7 @@ class MatchedBudgetPolicy:
         self.days = set(int(d) for d in days)
         assert len(self.days) == n_updates, f"{n_updates} updates do not fit in {first_day}..{last_day}"
 
-    def should_update(self, t, alarm):
+    def should_update(self, t, alarm, err=None):
         return t in self.days
 
 

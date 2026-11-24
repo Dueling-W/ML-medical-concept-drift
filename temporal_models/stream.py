@@ -72,6 +72,8 @@ def run_stream(model, ds, policy, detector, window_n=cfg.WINDOW_N, epochs=cfg.FI
     updates_rows = []
     alarms_rows = []
 
+    err_daily = []
+    
     # Stream sequentially day by day
     for i, t in enumerate(st["origin"]):
 
@@ -93,6 +95,27 @@ def run_stream(model, ds, policy, detector, window_n=cfg.WINDOW_N, epochs=cfg.FI
             forecasts=forecasts,
         )
 
+        err_today = drift.monitor_value(ds, t, mode="error", lag=cfg.MONITOR_LAG, forecasts=forecasts)
+
+        if(i<=cfg.THRESH_DAYS-1):
+
+            if err_today is not None:
+                err_daily.append(err_today)
+
+            if(i == cfg.THRESH_DAYS-1):
+                rolling_7d_mae = (
+                    pd.Series(err_daily[:cfg.THRESH_DAYS])
+                    .abs()
+                    .rolling(window=7, min_periods=1)
+                    .mean()
+                    .tolist()
+                )
+
+                pre_mean = np.mean(rolling_7d_mae)
+                pre_std = np.std(rolling_7d_mae)
+
+                cfg.EPISODE["rec_thresh"] = pre_mean + cfg.ERR_MULTIPLIER*pre_std
+
         alarm = False
         if v is not None:
             alarm = bool(detector.update(v))
@@ -107,7 +130,7 @@ def run_stream(model, ds, policy, detector, window_n=cfg.WINDOW_N, epochs=cfg.FI
 
         # when to update model
         updated = False
-        if policy.should_update(t, alarm): # if given policy says to update...
+        if policy.should_update(t, alarm, err=err_today): # if given policy says to update...
             window = select_window(ds["pool"], t, n=window_n)
             window_origins = tuple(window["origin"])
             n_window = len(window_origins)
