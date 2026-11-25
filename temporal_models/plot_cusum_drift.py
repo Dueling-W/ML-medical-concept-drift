@@ -101,13 +101,115 @@ def plot_cusum_trajectory(ds, seed=0, save_path="cusum_drift_analysis.pdf"):
     return fig, ax
 
 
-
-if __name__ == "__main__": 
+def regular_plot():
 
     ds = data_io.load_dataset()
-
+    
     time_now = dt.datetime.now().isoformat(timespec="seconds") 
     filename = f'cusum_figure' + str(time_now)
     save_path = f'results/{filename}'
 
     fig, ax = plot_cusum_trajectory(ds, save_path=save_path)
+
+
+from datetime import date, timedelta
+import config_train as cfg
+import drift
+
+COMPOSITE_START = date(2001, 6, 1)   # origin = 0 -> Jun 1 (non-leap year)
+DEC_1_ORIGIN = 183                   # (date(2001, 12, 1) - COMPOSITE_START).days
+
+
+def origin_to_date(orig_t):
+    return COMPOSITE_START + timedelta(days=int(orig_t))
+
+
+def summarize_cusum_run(h, w_rearm, alarm_info):
+    """Compute seasonal counts and Dec 1 onset delay from alarm_info."""
+    sep_nov = []
+    dec_feb = []
+    mar_may = []
+
+    for idx, orig_t, direction, peak in alarm_info:
+        dt = origin_to_date(orig_t)
+        if dt.month in (9, 10, 11):
+            sep_nov.append((idx, orig_t, direction, peak, dt))
+        elif dt.month in (12, 1, 2):
+            dec_feb.append((idx, orig_t, direction, peak, dt))
+        elif dt.month in (3, 4, 5):
+            mar_may.append((idx, orig_t, direction, peak, dt))
+
+    # First upward winter alarm relative to Dec 1 (origin 183)
+    winter_ups = [a for a in dec_feb if a[2] == "up"]
+    if winter_ups:
+        _, first_orig, _, _, first_dt = winter_ups[0]
+        delay_days = int(first_orig) - DEC_1_ORIGIN
+        star = "*" if len(sep_nov) > 0 else ""
+        onset_str = f"{first_dt.strftime('%b')} {first_dt.day} (+{delay_days}d){star}"
+    else:
+        onset_str = "None"
+
+    return {
+        "h": h,
+        "w_rearm": w_rearm,
+        "sep_nov": len(sep_nov),
+        "dec_feb": len(dec_feb),
+        "mar_may": len(mar_may),
+        "total": len(alarm_info),
+        "onset": onset_str,
+    }
+
+
+def run_cusum_sweep(ds, seed=0):
+    rows = []
+    for w_rearm in [14, 21, 28]:
+        for h in [2.0, 4.0, 6.0, 8.0]:
+            cusum_cfg = {"k": 0.5, "h": h, "rearm_days": w_rearm}
+            det, _ = drift.make_detector(ds, seed=seed, kind="cusum", cusum_cfg=cusum_cfg)
+
+            alarm_info = []
+            for idx, t in enumerate(drift.stream_days(ds)):
+                t = int(t)
+                v = drift.monitor_value(ds, t, mode=cfg.MONITOR, lag=cfg.MONITOR_LAG)
+                if v is not None and det.update(v):
+                    alarm_info.append((idx, t, det.last_dir, det.last_d))
+
+            # Print per-config alarm breakdown for quick inspection
+            print(f"\n=== h={h:g}, W_rearm={w_rearm} ===")
+            for i, (idx, orig_t, direction, peak) in enumerate(alarm_info, 1):
+                dt = origin_to_date(orig_t)
+                print(
+                    f"  Alarm {i}: stream day {idx} (origin={orig_t}, "
+                    f"{dt.strftime('%b')} {dt.day}), dir={direction}, S_d={peak:.2f}"
+                )
+
+            rows.append(summarize_cusum_run(h, w_rearm, alarm_info))
+
+    # --- Print Obsidian Markdown Table ---
+    print("\n| $h$ | $W_{\\text{rearm}}$ | Sep–Nov | Dec–Feb | Mar–May | Total | Onset (Delay) |")
+    print("| :-: | :-: | :-: | :-: | :-: | :-: | :-- |")
+    for r in rows:
+        print(
+            f"| {r['h']:g} | {r['w_rearm']} | {r['sep_nov']} | "
+            f"{r['dec_feb']} | {r['mar_may']} | {r['total']} | {r['onset']} |"
+        )
+
+    # --- Print LaTeX Rows ---
+    print("\n% LaTeX table rows:")
+    for r in rows:
+        print(
+            f"{r['h']:g} & {r['w_rearm']} & {r['sep_nov']} & "
+            f"{r['dec_feb']} & {r['mar_may']} & {r['total']} & {r['onset']} \\\\"
+        )
+
+    return rows
+
+
+
+
+if __name__ == "__main__": 
+
+    ds = data_io.load_dataset()
+    run_cusum_sweep(ds, seed=0)
+
+    regular_plot()

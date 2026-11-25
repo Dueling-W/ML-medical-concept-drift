@@ -267,8 +267,6 @@ class TriggeredPolicy:
         if err is not None:
             self.err_buf.append(err)
 
-        if self.state == "cooldown" and t > self.cooldown_until: 
-            self.state = "watching"
         if self.state == "watching" and alarm:
             self.state = "adapting" 
             self.done = 0
@@ -277,16 +275,14 @@ class TriggeredPolicy:
         if self.state == "adapting" and t == self.next_update:
             rolling_mae = float(np.mean(self.err_buf)) if len(self.err_buf) > 0 else np.inf
             if self.done > 0 and self.rec_thresh is not None and rolling_mae <= self.rec_thresh:
-                self.state = "cooldown"
-                self.cooldown_until = t + self.cooldown
+                self.state = "watching"
                 return False
             
             self.done += 1
             self.next_update = t + self.every_k
 
             if self.done == self.updates: 
-                self.state = "cooldown"
-                self.cooldown_until = t + self.cooldown
+                self.state = "watching"
             return True 
         return False
 

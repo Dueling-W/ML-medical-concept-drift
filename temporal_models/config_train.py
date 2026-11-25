@@ -31,7 +31,7 @@ DATASET_DIR = DATASET_ROOTS[DATASET_VERSION] / DATASETS[TARGET]     # dataset.np
 OUT_DIR = REPO / "results" / "temporal_models"
 
 # ----------------------------------------------------------------------------- models (decision 3)
-MODELS = ["lstm", "bilstm", "attention_lstm"]
+MODELS = ["attention_lstm"]
 MODEL = {
     "layers": 1,
     "units": 128,                  # fixed by rule (design doc), not tuned: summer holds no signal (Task 1, 2026-11-09);
@@ -82,7 +82,7 @@ SKIP_UNCHANGED_WINDOW = True      # no update if the window holds the same sampl
 # refits the same data hundreds of times and chases daily noise; one pass per new label is the
 # usual online-learning setting. Chosen by that rule, not by stream MAE.
 FINETUNE_BY_CONDITION = {
-    "constant": {"epochs": 1},
+    "constant": {"epochs": 4},
 }
 
 # ----------------------------------------------------------------------------- policies
@@ -90,9 +90,9 @@ CONDITIONS = ["static", "monthly", "constant", "triggered"]
 CONSTANT_EVERY = 1                # constant policy: fine-tune every k days (k = 1)
 EPISODE = {
     "every_k": 7,                 # k: days between updates inside an episode
-    "updates": 3,                 # M: updates per episode
+    "updates": 4,                 # M: updates per episode
     "cooldown": 14,               # C: days after an episode when alarms are ignored
-    "delay": 0,                   # days from the alarm to the first update (0 = on the alarm day);
+    "delay": 7,                   # days from the alarm to the first update (0 = on the alarm day);
     "err_window": 7,
     "rec_thresh": None            
 }
@@ -125,7 +125,7 @@ DETECTOR = "cusum"
 CUSUM = {
     "k": 0.5,                     # allowance in summer SDs (targets a ~1-SD shift)
     "h": 4,                       # threshold
-    "rearm_days": 28,             # after an alarm, the next 28 values set the new reference mean
+    "rearm_days": 14,             # after an alarm, the next 28 values set the new reference mean
 }
 
 # ----------------------------------------------------------------------------- KSWIN search (Week 6 Task 2)
@@ -184,7 +184,7 @@ MONITOR_SEARCH = {
 }
 
 # ----------------------------------------------------------------------------- seeds (decision 4)
-SEEDS = [0, 1, 2, 3, 4]           # seeds the model init, shuffling and KSWIN's sampling
+SEEDS = [1, 2, 3, 4, 5]           # seeds the model init, shuffling and KSWIN's sampling
 
 # ----------------------------------------------------------------------------- metrics (decision 6)
 GROUP_ERRORS_BY = "target_day"    # a December error is a forecast of a December count
