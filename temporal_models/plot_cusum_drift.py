@@ -87,7 +87,7 @@ def plot_cusum_trajectory(ds, seed=0, save_path="cusum_drift_analysis.pdf"):
             label="Drift alarm" if j == 0 else None,
         )
 
-    ax.set_xlabel("Stream Days (Sep 1 – May 31)", fontweight="bold")
+    ax.set_xlabel("Stream Days (Aug 31 – May 25)", fontweight="bold")
     ax.set_ylabel(r"$\mathbf{S_d = \max(S^+_d, S^-_d)}$", fontweight="bold")
     ax.set_xlim(0, len(days) - 1)
     ax.set_ylim(0, max(np.nanmax(s_vals), det.h) * 1.15)
@@ -105,7 +105,7 @@ def regular_plot(ds):
     
     time_now = dt.datetime.now().isoformat(timespec="seconds") 
     filename = f'cusum_figure' + str(time_now)
-    save_path = f'results/{filename}'
+    save_path = f'results/cusum_figures/{filename}'
 
     fig, ax = plot_cusum_trajectory(ds, save_path=save_path)
 
@@ -114,8 +114,8 @@ from datetime import date, timedelta
 import config_train as cfg
 import drift
 
-COMPOSITE_START = date(2001, 6, 1)   # origin = 0 -> Jun 1 (non-leap year)
-DEC_1_ORIGIN = 183                   # (date(2001, 12, 1) - COMPOSITE_START).days
+COMPOSITE_START = date(2001, 5, 28)   # slot 0 = Monday of ISO week 22
+DEC_1_ORIGIN = 187                    # (date(2001, 12, 1) - COMPOSITE_START).days
 
 
 def origin_to_date(orig_t):
