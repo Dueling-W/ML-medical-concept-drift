@@ -87,7 +87,7 @@ def plot_cusum_trajectory(ds, seed=0, save_path="cusum_drift_analysis.pdf"):
             label="Drift alarm" if j == 0 else None,
         )
 
-    ax.set_xlabel("Stream Days (Aug 31 – May 25)", fontweight="bold")
+    ax.set_xlabel("Forecast Origins (Aug 31 – May 25)", fontweight="bold")
     ax.set_ylabel(r"$\mathbf{S_d = \max(S^+_d, S^-_d)}$", fontweight="bold")
     ax.set_xlim(0, len(days) - 1)
     ax.set_ylim(0, max(np.nanmax(s_vals), det.h) * 1.15)
