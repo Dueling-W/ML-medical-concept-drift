@@ -60,7 +60,7 @@ def plot_cusum_trajectory(ds, seed=0, save_path="cusum_drift_analysis.pdf"):
         "ytick.labelsize": 8,
     })
 
-    fig, ax = plt.subplots(figsize=(7.2, 4.5), dpi=300)
+    fig, ax = plt.subplots(figsize=(6.9, 4.2), dpi=300)
     x = np.arange(len(days))
 
     # Shade 28-day re-arming windows lightly so flat S_d = 0 segments are self-explanatory
@@ -101,9 +101,7 @@ def plot_cusum_trajectory(ds, seed=0, save_path="cusum_drift_analysis.pdf"):
     return fig, ax
 
 
-def regular_plot():
-
-    ds = data_io.load_dataset()
+def regular_plot(ds):
     
     time_now = dt.datetime.now().isoformat(timespec="seconds") 
     filename = f'cusum_figure' + str(time_now)
@@ -209,7 +207,7 @@ def run_cusum_sweep(ds, seed=0):
 
 if __name__ == "__main__": 
 
-    ds = data_io.load_dataset()
+    ds = data_io.load_dataset(cfg.DATASET_ROOTS[cfg.DATASET_VERSION] / cfg.DATASETS["day1"])
     run_cusum_sweep(ds, seed=0)
 
-    regular_plot()
+    regular_plot(ds)
