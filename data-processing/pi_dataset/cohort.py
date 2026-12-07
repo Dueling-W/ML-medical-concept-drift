@@ -14,15 +14,8 @@ def diagnosis_flags(dx, pi_codes):
     DIAGNOSES_ICD, list of 3-digit ICD-9 codes -> boolean Series `pi`, indexed by HADM_ID.
     True if ANY diagnosis position on the hospital admission is in pi_codes.
 
-    Pseudo-code:
-        code = dx.ICD9_CODE as str, stripped
-        num3 = first 3 chars as a number, only where the code starts with a digit
-               (V and E codes -> NaN, never P&I)
-        dx.pi = num3 in pi_codes
-        return dx.groupby(HADM_ID).pi.any()
-
-    Check by hand: share of hospital admissions with pi=True; code "4870" -> 487 -> True,
-    "V1582" -> False, "0389" -> 38 -> False.
+    Numeric ICD-9 prefixes are matched against pi_codes; V and E codes do not match. The input
+    table is not modified, and the result is true when any diagnosis position matches.
     """
 
     codes = dx["ICD9_CODE"].astype("string").str.strip().fillna("")   # blank codes -> "" (never P&I)

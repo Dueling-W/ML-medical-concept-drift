@@ -23,9 +23,6 @@ Output: results/temporal_models/kswin_search/<tag>/
     summary.csv   one row per setting, shortest median delay first
     chosen.csv    the settings that pass the selection rule, best first
 
-You write: onset_summary, null_rates, choose.
-Given:     daily_series, monitor_series, shuffled, stream_alarms, expand_grid, window_days,
-           score_setting, run_search, main.
 Tests:     python temporal_models/tests/test_kswin_search.py
 """
 import os
@@ -49,10 +46,10 @@ import drift
 
 
 
-FRESHEST_LAG = 7                         # v2: the count of day t - 7 is the newest complete one on day t
+FRESHEST_LAG = 7                         # identification-delay setting: day t - 7 is the newest complete count
 
 
-# ----------------------------------------------------------------------------- you write
+# ----------------------------------------------------------------------------- scoring
 def onset_summary(alarm_lists, onset_day, window_end):
     """
     One list of stream alarm days per run (real stream) -> dict:

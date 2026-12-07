@@ -169,18 +169,20 @@ def run_tests(mod, ds):
     def t_windows_labelled():
         logs, _ = stream("constant", drift.ConstantPolicy(89, 1))
         u = logs["updates"]
-        wait = int(ds["stream"]["label_available"][0] - ds["stream"]["origin"][0])     # 14 in v2
+        wait = int(ds["stream"]["label_available"][0] - ds["stream"]["origin"][0])     # 14 under the current weekly target
         bad = u[(u.last_origin >= 89) & (u.last_origin + wait > u.t)]
         assert bad.empty, f"windows with an unlabelled sample on days {bad.t.tolist()[:5]}"
         eq(int(u.n_window.min()), 42, "smallest window")
 
     def t_triggered_after_step():
-        logs, _ = stream("triggered", drift.TriggeredPolicy(7, 3, 14))
+        delay = cfg.EPISODE["delay"]
+        logs, _ = stream("triggered", drift.TriggeredPolicy(7, 3, 14, delay=delay))
         al = logs["alarms"].t.tolist()
         assert al, "no alarm on a +12 count step"
         assert STEP_DAY <= al[0] <= STEP_DAY + 30, f"first alarm on day {al[0]}, step on {STEP_DAY}"
         u = logs["updates"]
-        eq(u.t.tolist()[:3], [al[0], al[0] + 7, al[0] + 14], "first episode's update days")
+        eq(u.t.tolist()[:3], [al[0] + delay, al[0] + delay + 7, al[0] + delay + 14],
+           "first episode's update days")
         eq(logs["daily"].alarm.sum(), len(al), "daily alarm flags vs alarm log rows")
 
     def t_triggered_delay():
@@ -190,13 +192,13 @@ def run_tests(mod, ds):
         eq(u.t.tolist()[:3], [al[0] + 30, al[0] + 37, al[0] + 44], "update days with delay 30")
         post = lambda df: [int((df.last_origin.iloc[i] + 7) - max(df.first_origin.iloc[i] + 7, STEP_DAY) + 1)
                            for i in range(min(3, len(df)))]
-        no_delay = stream("triggered", drift.TriggeredPolicy(7, 3, 14))[0]["updates"]
-        assert sum(post(u)) > sum(post(no_delay)), \
-            f"post-step labels per update: delay 30 {post(u)}, delay 0 {post(no_delay)}"
+        configured_delay = stream("triggered", drift.TriggeredPolicy(7, 3, 14, delay=cfg.EPISODE["delay"]))[0]["updates"]
+        assert sum(post(u)) > sum(post(configured_delay)), \
+            f"post-step labels per update: delay 30 {post(u)}, configured delay {post(configured_delay)}"
 
     def t_alarms_same_across_policies():
         a = stream("static", drift.StaticPolicy())[0]["alarms"].t.tolist()
-        b = stream("triggered", drift.TriggeredPolicy(7, 3, 14))[0]["alarms"].t.tolist()
+        b = stream("triggered", drift.TriggeredPolicy(7, 3, 14, delay=cfg.EPISODE["delay"]))[0]["alarms"].t.tolist()
         eq(a, b, "alarm days, static vs triggered (asof monitor does not depend on the model)")
 
     def t_static_error_rises():

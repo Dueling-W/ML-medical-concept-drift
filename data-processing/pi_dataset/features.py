@@ -5,10 +5,10 @@ features.py -- per-day covariates, each stamped with when it becomes known.
     ilinet_daily     ILINet %ILI as known on each day           (not in v1; stub)
     assemble         one feature table (364 x F) + metadata, every column shifted by its lag
 
-Patient-level features (v3, config.STAY_FEATURES):
-    daily_stay_mean  (you write) mean of one per-stay value over the stays admitted each day
-    fill_leading     (you write) summer mean in the rows before a lagged feature's first known value
-    stay_values      (given) per-stay values from the feasibility table, joined to the dataset's stays
+Patient-level features (v3 onward, config.STAY_FEATURES):
+    daily_stay_mean  mean of one per-stay value over stays admitted each day
+    fill_leading     summer mean before a lagged feature's first known value
+    stay_values      per-stay values from the feasibility table, joined to the dataset's stays
 
 What lives here vs. series.py: the as-of P&I counts are a matrix (one row per origin day), not
 a column, so they stay in series.asof_matrix and make_samples combines them with this table.
@@ -196,17 +196,8 @@ def fill_leading(column, pretrain_mask):
     Raise ValueError if a NaN comes after the first known value: a day with no stays is not
     expected (~58 per slot) and should not be filled silently. Raise if the column is all NaN.
 
-    Pseudo-code:
-        1. col = np.asarray(column, float).copy(); nan = np.isnan(col)
-        2. if nan.all(): raise
-        3. first = index of the first non-NaN value
-        4. if nan[first:].any(): raise, naming the first such row
-        5. col[:first] = np.nanmean(col[pretrain_mask])
-        6. return col
-
-    Check by hand: column [nan, nan, 4, 6, 8, 10], mask [T, T, T, T, F, F]
-        summer mean of the known pre-train rows = (4 + 6) / 2 = 5  -> [5, 5, 4, 6, 8, 10]
-        [nan, 1, nan, 3] -> ValueError (row 2)
+    The fill value uses only known pre-train observations. Reject an all-missing column, a missing
+    value after the first observation, or a pre-train period with no known values.
     """
 
     # 1. Convert to float array copy and compute NaN mask

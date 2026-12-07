@@ -3,6 +3,32 @@ __pycache__/
 pre_train_out/*
 *.pyc
 
+# MIMIC-derived datasets and experiment artifacts
+/results/pi_dataset/
+/results/feas_out/
+/results/legacy-drift-results/
+/results/temporal_models/
+/pre_train_out/
+/tuning_results/
+
+# Local model weights and serialized artifacts (regardless of directory)
+**/weights/
+**/_weights_archive/
+*.h5
+*.hdf5
+*.keras
+*.onnx
+*.pb
+*.pth
+*.pt
+*.ckpt
+*.safetensors
+*.pkl
+*.pickle
+*.joblib
+*.npz
+*.npy
+
 # Pre-trained weights from stream runs (rebuild with run_experiment --save-weights)
 results/temporal_models/*/weights/
 results/temporal_models/_weights_archive/

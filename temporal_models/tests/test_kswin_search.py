@@ -20,8 +20,8 @@ CURRENT = {"monitor": "asof", "window_size": 60, "stat_size": 14, "alpha": 0.005
 
 
 def pipeline_alarms(ds, seed, kswin_cfg):
-    """Stream alarm days the way run_stream gets them: make_detector warm-up, then monitor_value."""
-    det, _ = drift.make_detector(ds, seed, mode="asof", lag=7, kswin_cfg=kswin_cfg)
+    """Stream alarm days for the KSWIN path, independent of the active detector setting."""
+    det, _ = drift.make_detector(ds, seed, mode="asof", lag=7, kind="kswin", kswin_cfg=kswin_cfg)
     return [int(t) for t in ds["stream"]["origin"] if det.update(drift.monitor_value(ds, t, "asof", 7))]
 
 

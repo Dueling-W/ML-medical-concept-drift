@@ -82,10 +82,10 @@ def stop(step, check):
 
 
 
-def build_target(name, table, table_s, asof_s, label, triangle, scaler, pre_mask, meta, v2_out, out):
+def build_target(name, table, table_s, asof_s, label, triangle, scaler, pre_mask, meta, base_out, out):
     """
-    Step 9 for one sum target: samples, split, scale, check, save to `out` (same layout as the v2
-    folder; features.csv is copied from v2_out). Returns {set: n} or None if check_target fails.
+    Build, split, scale, validate, and save one sum target. The output follows the base dataset
+    layout, and its shared feature table is copied from base_out. Returns {set: n} or None on failure.
     """
     first, last = config.TARGETS[name]
     L, D = config.LOOKBACK, config.LABEL_DELAY
@@ -104,7 +104,7 @@ def build_target(name, table, table_s, asof_s, label, triangle, scaler, pre_mask
     arrays = {f"{key}_{s}": smp[key] for s, smp in sets.items()
               for key in ("X", "y", "y_raw", "origin", "first_day", "target_day", "label_available")}
     np.savez_compressed(out / "dataset.npz", **arrays)
-    shutil.copy(v2_out / "features.csv", out / "features.csv")
+    shutil.copy(base_out / "features.csv", out / "features.csv")
     sizes = {s: int(len(smp["y"])) for s, smp in sets.items()}
     t_meta = {**meta,
               "horizon": last,

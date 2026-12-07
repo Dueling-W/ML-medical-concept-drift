@@ -6,14 +6,13 @@ season totals and its season x weekday counts are trusted; the day within the se
 This module moves each P&I stay to another day of the SAME season and the SAME weekday, drawn
 in proportion to a smooth trend built from ILINet (config.SIMULATION has the full rule).
 
-    season_labels     (given) month of each slot -> season 0..3
-    season_midpoints  (given) center slot of each season, measured around the year (MAM wraps)
-    daily_ili         (given) 52 weekly %ILI values -> 364 daily values, linear between Thursdays
-    fit_trend         (you write) a, b of the trend a + b * %ILI from the season totals
-    smooth_scale      (you write) per-day scale k, linear between season midpoints, exact totals
-    reassign_slots    (you write) new slot per P&I stay within its season x weekday cell
-    shift_days        (given) days to move each timestamp so it lands on its new slot (weekday kept)
-    simulate_pi_stays (given) runs the above on the stays table, and moves the stays' timestamps
+    season_labels     map each slot to its season
+    season_midpoints  find each season's circular midpoint
+    daily_ili         interpolate weekly %ILI values to daily values
+    fit_trend         fit the P&I trend against %ILI
+    smooth_scale      scale the trend smoothly while preserving season totals
+    reassign_slots    move P&I stays within their season x weekday cell
+    simulate_pi_stays apply the simulation to stays and timestamps
 
 Why the scale k: a + b * %ILI alone does not reproduce the four season totals (MIMIC's fall has
 fewer P&I cases per day than its summer while ILINet rises). One constant per season would fix
@@ -70,7 +69,7 @@ def daily_ili(weekly):
     return np.interp(np.arange(n), np.r_[knots - n, knots, knots + n], np.r_[weekly, weekly, weekly])
 
 
-# ----------------------------------------------------------------------------- you write
+# ----------------------------------------------------------------------------- trend simulation
 def fit_trend(ili, season, totals):
     """
     Daily %ILI (n), season label per day (n), true P&I total per season (S)
@@ -80,20 +79,8 @@ def fit_trend(ili, season, totals):
     Only the ratio b / a matters downstream (smooth_scale sets the level); it sets how much
     steeper the P&I trend is in a high-%ILI week than in a summer week.
 
-    Pseudo-code:
-        1. for each season s: n_s = number of days in s, I_s = sum of ili over those days
-        2. A = S x 2 matrix with rows [n_s, I_s]
-        3. (a, b) = np.linalg.lstsq(A, totals, rcond=None)[0]
-        4. check a > 0 and b >= 0, else raise
-        5. return float(a), float(b)
-
-    Check by hand:
-        ili [1, 1, 3, 3], season [0, 0, 1, 1], totals [6, 10]
-            2a + 2b = 6, 2a + 6b = 10  -> (2, 1)
-        ili [0, 0, 1, 1, 2, 2], season [0, 0, 1, 1, 2, 2], totals [4, 6, 9]   (3 seasons, not exact)
-            -> (1.9167, 1.25)
-        ili [3, 3, 1, 1], totals [6, 10]  -> b = -1 -> ValueError
-    Real data (median ILINet, era "all"): a ~ 19.6, b ~ 5.0
+    Fit season-level totals by least squares. The fitted baseline must be positive and the %ILI
+    slope non-negative; downstream scaling sets the overall level while preserving each season total.
     """
 
     # conversions
@@ -210,18 +197,8 @@ def reassign_slots(slots, season, weekday, weights, rng):
     It may land on its own day. DROPPED stays stay DROPPED. Raise ValueError if a cell that holds
     stays has zero total weight. The same rng seed must give the same result.
 
-    Pseudo-code:
-        1. out = copy of slots
-        2. for s in seasons, for w in 0..6:
-              days = slots (day indices) with season s and weekday w
-              idx  = positions of stays whose slot is in days       (np.isin)
-              if no stays: continue
-              p = weights[days] / sum;  raise if the sum is 0
-              out[idx] = rng.choice(days, size=len(idx), p=p)
-        3. return out
-
-    Check by hand: 14 days, season all 0, weekday = day % 7, weights 1 except day 7 = 0
-        slots [0, 7, 7, 1, -1]  -> [0, 0, 0, 1 or 8, -1]  (the Mondays 0 and 7 all go to day 0)
+    Sampling is independent within each season-by-weekday cell. Dropped slots remain unchanged,
+    and a populated cell with zero total weight is an error.
     """
     slots_arr = np.asarray(slots, dtype=int)
     season_arr = np.asarray(season)

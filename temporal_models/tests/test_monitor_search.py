@@ -1,5 +1,5 @@
 """
-Tests for drift.CUSUM and monitor_search.py (both AI-written): CUSUM hand values and behaviour on
+Tests for drift.CUSUM and monitor_search.py: CUSUM hand values and behaviour on
 simulated streams, the stream inputs against the existing P&I monitor and the dataset's features,
 the KSWIN path against kswin_search, scoring by hand, and planted-drift sabotage on the real v4 stream.
 

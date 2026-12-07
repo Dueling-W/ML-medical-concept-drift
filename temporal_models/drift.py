@@ -9,12 +9,8 @@ Each stream day t, run_stream does, in this order:
 A policy answers one question per day, so run_stream never needs to know the condition.
 should_update must be called once for every stream day, in order (the triggered policy counts days).
 
-    You write:  monitor_value, StaticPolicy, MonthlyPolicy, ConstantPolicy, TriggeredPolicy
-    AI wrote:   KSWIN (lifted from feasability_reports/forecast_feasibility.py), CUSUM (Week 7),
-                make_detector, MatchedBudgetPolicy, make_policy
-    config_train.DETECTOR picks the detector ("cusum" since Week 7 Task 2; "kswin" before).
-
-Run `python temporal_models/drift.py` for your toy tests (TODO until filled in) and the KSWIN checks.
+    config_train.DETECTOR selects the active detector; the stream policies expose a common
+    should_update interface. Tests are in `temporal_models/tests/test_drift.py`.
 """
 import collections
 
@@ -189,7 +185,7 @@ def monitor_value(ds, t, mode=cfg.MONITOR, lag=cfg.MONITOR_LAG, forecasts=None):
 
 # ----------------------------------------------------------------------------- policies (you)
 class StaticPolicy:
-    """Never fine-tunes. Pseudo-code: should_update returns False."""
+    """Never fine-tunes."""
     name = "static"
 
     def should_update(self, t, alarm, err=None):
@@ -267,6 +263,12 @@ class TriggeredPolicy:
         if err is not None:
             self.err_buf.append(err)
 
+        if self.state == "cooldown":
+            if t < self.cooldown_until:
+                return False
+            self.state = "watching"
+            self.cooldown_until = None
+
         if self.state == "watching" and alarm:
             self.state = "adapting" 
             self.done = 0
@@ -275,14 +277,17 @@ class TriggeredPolicy:
         if self.state == "adapting" and t == self.next_update:
             rolling_mae = float(np.mean(self.err_buf)) if len(self.err_buf) > 0 else np.inf
             if self.done > 0 and self.rec_thresh is not None and rolling_mae <= self.rec_thresh:
-                self.state = "watching"
+                last_update = t - self.every_k
+                self.cooldown_until = last_update + self.cooldown + 1
+                self.state = "cooldown" if self.cooldown_until > t else "watching"
                 return False
             
             self.done += 1
             self.next_update = t + self.every_k
 
-            if self.done == self.updates: 
-                self.state = "watching"
+            if self.done == self.updates:
+                self.cooldown_until = t + self.cooldown + 1
+                self.state = "cooldown" if self.cooldown else "watching"
             return True 
         return False
 

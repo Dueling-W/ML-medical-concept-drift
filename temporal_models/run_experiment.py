@@ -3,7 +3,7 @@ run_experiment.py -- run the whole grid: models x seeds x conditions, then score
 
 For each model and seed:
     1. pre-train once (pretrain.pretrain) and save the weights
-    2. for each condition: fresh copy of those weights + new optimizer, KSWIN warmed up on summer,
+    2. for each condition: fresh copy of those weights + new optimizer, configured detector initialized on summer,
        a new policy, run_stream; save the three logs
     3. matched budget (if on): a periodic run with the triggered run's update count
 Then results_io.write_run aggregates every seed into a few files and three figures.

@@ -2,7 +2,7 @@
 series.py -- daily composite-year series from the stays table.
 
     daily_count         final count per slot (P&I, or all-cause ICU admissions)
-    census_at_noon      patients in the ICU at noon, per slot          (AI-written; optional feature)
+    census_at_noon      patients in the ICU at noon, per slot          (optional feature)
     reporting_triangle  P&I admissions by admit slot x discharge delay
     asof_matrix         P&I count for day t-k as it was known on day t
 
@@ -24,14 +24,7 @@ def daily_count(stays, flag_col=None):
         flag_col="pi"  -> final P&I ICU admissions per day
         flag_col=None  -> all-cause adult ICU admissions per day
 
-    Pseudo-code:
-        rows = stays if flag_col is None else stays[stays[flag_col]]
-        slots = rows.admit_slot, without DROPPED (-1) rows
-        return bincount(slots, minlength=N_SLOTS) as float
-
-    Check by hand: daily_count(stays, "pi") equals the pi_adm column of
-    results/feas_out/series_all.csv exactly (validate.check_totals tests this);
-    summer (Jun-Aug) mean 22.10/day for era "all".
+    DROPPED slots (ISO week 53) are excluded. Counts are returned as floats for feature assembly.
     """
 
     rows = stays if flag_col is None else stays[stays[flag_col]]
@@ -69,21 +62,9 @@ def reporting_triangle(pi_stays, max_delay=config.MAX_DELAY):
     n[s, d] = number of P&I admissions on slot s discharged d days later.
     Delays above D go in the last column, so every row still sums to the final count.
 
-    Pseudo-code:
-        rows = pi_stays without DROPPED admit_slot
-        d = clip(rows.delay_days, 0, max_delay)
-        tri = zeros((N_SLOTS, max_delay + 1), int)
-        add.at(tri, (rows.admit_slot, d), 1)          # np.add.at handles repeated (s, d) pairs
-        return tri
-
-    Check by hand:
-        tri.sum(axis=1) == daily_count(stays, "pi")          (row total = final count)
-        tri.sum(axis=0) / tri.sum() matches the delay table in config.py
-            (cumulative share known after 7 days ~0.37, after 30 days ~0.91)
-
-    The truncated label from config (count known LABEL_DELAY days later) is
-        tri[:, :LABEL_DELAY + 1].sum(axis=1)
-    which needs max_delay >= LABEL_DELAY.
+    Delays above max_delay are accumulated in the last column, preserving each day's total.
+    The configured truncated label sums columns through LABEL_DELAY, which requires
+    max_delay >= LABEL_DELAY.
     """
     rows = pi_stays[pi_stays["admit_slot"] != DROPPED]
     d = np.clip(rows["delay_days"], 0, max_delay)
@@ -123,22 +104,8 @@ def asof_matrix(triangle, lookback=config.LOOKBACK):
     make_samples reads row t to build the window for origin t: asof[t, ::-1] is that window in
     time order (oldest first).
 
-    Pseudo-code:
-        known = cumsum(triangle, axis=1)              # known[s, j] = count for day s known j days later
-        D = triangle.shape[1] - 1
-        asof = full((N_SLOTS, L), nan)
-        for k in 0..L-1:
-            s = arange(N_SLOTS) - k                   # the day being looked back at
-            valid = s >= 0
-            asof[valid, k] = known[s[valid], min(k, D)]
-        return asof
-
-    Check by hand (validate.check_asof tests these):
-        asof <= final count for that day, everywhere          (never above final)
-        asof[t, k] == final[t-k] whenever k >= D               (complete once the delay has passed)
-        column means rise with k: col 0 ~0.7% of final, col 7 ~37%, col 13 ~62%
-        tests/: 3 P&I admissions on day 10 with delays 2, 5, 9 ->
-                asof[12,2]=1, asof[13,3]=1, asof[15,5]=2, asof[19,9]=3, asof[11,1]=0
+    No values wrap across slot 0. Entries become final once the look-back k reaches the maximum
+    reporting delay; see `validate.check_asof` for consistency checks.
     """
 
     known = np.cumsum(triangle, axis=1)

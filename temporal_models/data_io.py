@@ -3,7 +3,7 @@ data_io.py -- load the P&I dataset for the stream pipeline and check it.
 
     ds = load_dataset()
     ds["pretrain"], ds["stream"]   dicts of arrays, one row per sample, sorted by origin:
-        X (n, 14, 9) scaled, y (n,) scaled, y_raw (n,) counts,
+        X (n, 14, channels) scaled, y (n,) scaled, y_raw (n,) counts,
         origin, first_day, target_day, label_available, label_day   (all composite-calendar slots 0..363)
         first_day..target_day is the target window (one day for t7 and day1)
     ds["gap"]                      sum targets only (empty otherwise): windows that straddle Aug -> Sep.
@@ -22,8 +22,8 @@ label_day is the first stream day a sample's label may be used for fine-tuning:
     pretrain samples: first stream origin - 1, i.e. known before the stream starts
                       (summer is history with complete labels; pre-training already used them)
 
-Run `python temporal_models/data_io.py` to load the real dataset, print a summary, and run the
-sabotage tests (each corrupts one thing and expects load_dataset's checks to fail).
+Run `python temporal_models/data_io.py` to load the configured dataset and print a summary.
+Dataset validation sabotage tests are in `temporal_models/tests/test_data_io.py`.
 """
 import json
 
@@ -42,7 +42,7 @@ def load_dataset(folder=cfg.DATASET_DIR, check=True):
     meta = json.loads((folder / "metadata.json").read_text())
     cal = pd.read_csv(folder / "features.csv", usecols=["slot", "date", "month", "label"])
 
-    # the t7 (v2) dataset has one target day and no gap set
+    # Legacy one-day datasets omit sum-target arrays and have no gap split.
     H = meta["horizon"]
     target = meta.get("target", {"name": "t7", "first": H, "last": H})
     count_scale = tuple(meta["scaler"]["count"])
@@ -155,44 +155,5 @@ def summary(ds):
     print(f"channels: {m['channels']}")
 
 
-# ----------------------------------------------------------------------------- sabotage tests
-def _expect_fail(name, ds, mutate):
-    bad = {k: ({kk: vv.copy() for kk, vv in v.items()} if isinstance(v, dict) and k not in ("meta", "target") else v)
-           for k, v in ds.items()}
-    mutate(bad)
-    try:
-        check_dataset(bad)
-    except AssertionError as e:
-        print(f"PASS  {name:34s} -> {e}")
-        return True
-    print(f"FAIL  {name:34s} -> checks did not catch it")
-    return False
-
-
 if __name__ == "__main__":
-    ds = load_dataset()
-    summary(ds)
-    print("\nreal dataset: all checks pass\n")
-
-    def shift_label(b): b["stream"]["label_available"][5] -= 1
-    def drop_origin(b):
-        for k in b["stream"]:
-            b["stream"][k] = np.delete(b["stream"][k], 10, axis=0)
-        b["meta"] = {**b["meta"], "n_samples": {**b["meta"]["n_samples"], "stream": 267}}
-    def wrong_scale(b): b["stream"]["y_raw"][0] += 1
-    def nan_x(b): b["pretrain"]["X"][3, 2, 0] = np.nan
-    def bad_weekday(b): b["stream"]["X"][20, -1, 1:] = np.roll(b["stream"]["X"][20, -1, 1:], 1)
-    def pre_label_late(b): b["pretrain"]["label_day"][-1] = b["stream"]["origin"][0]
-    def target_off(b): b["pretrain"]["target_day"][0] += 1
-
-    ok = all(_expect_fail(n, ds, f) for n, f in [
-        ("label available a day early", shift_label),
-        ("missing stream origin", drop_origin),
-        ("y_raw off by one count", wrong_scale),
-        ("NaN in X", nan_x),
-        ("weekday out of step", bad_weekday),
-        ("pre-train label known too late", pre_label_late),
-        ("target day off by one", target_off),
-    ])
-    assert np.allclose(from_counts(to_counts(ds["stream"]["y"], ds["scaler"]), ds["scaler"]), ds["stream"]["y"])
-    print("\nall sabotage tests caught" if ok else "\nSOME SABOTAGE TESTS NOT CAUGHT")
+    summary(load_dataset())

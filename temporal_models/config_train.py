@@ -1,13 +1,9 @@
 """
 config_train.py -- settings for the LSTM stream pipeline. Settings only, no logic.
 
-See "LSTM Stream Pipeline -- Design" (2026-11-03), "Decisions to settle in config".
-Dataset facts (results/pi_dataset/all/metadata.json), v2 built 2026-11-04 ("identification" delay model):
-    76 pre-train samples (origins 13-88, Jun-Aug), 268 stream samples (origins 89-356, Sep-May)
-    X = 14 days x 9 channels (pi_asof + weekday one-hot + temp_normal); y = full P&I count on day t+7
-    P&I status known 7 days after admission: as-of inputs are complete for days t-13..t-7, 0 for t-6..t
-    stream label for origin t usable from label_available = t + 14; pre-train labels count as complete
-    (v1, discharge-coded labels truncated at 30 days, is kept in results/pi_dataset/all_v1_discharge)
+The active experiment uses the dataset version and target selected below. Dataset metadata records
+the corresponding channels, sample counts, and label-availability rule. v2 and v3 roots are retained
+for historical comparisons; v4 is the current simulated-season dataset.
 """
 from pathlib import Path
 import keras
@@ -16,14 +12,13 @@ REPO = Path(__file__).resolve().parents[1]
 
 # ----------------------------------------------------------------------------- paths
 # Forecast target (Week 6 task 4). Each has its own dataset folder, built by build_dataset.py:
-#   "t7"    day t+7 (dataset v2, Weeks 5-6)
+#   "t7"    day t+7 (historical daily target)
 #   "day1"  day t+1;  "week"  sum of days t+1..t+7;  "month"  sum of days t+1..t+30
 # Inputs are the same for every target; only y, its scale and its label delay differ.
 TARGET = "week"
 DATASETS = {"t7": "all", "day1": "all_day1", "week": "all_week", "month": "all_month"}
-# Inputs: "v2" = P&I as-of, weekday, temperature normal (9 channels; Weeks 5-6)
-#         "v3" = v2 + all-cause admissions, census, patient glucose and temperature (13 channels; 2026-11-11)
-#         "v4" = v3 inputs, P&I series simulated along the ILINet trend (2026-11-17; features still on MIMIC dates)
+# Inputs: v2 = P&I as-of, weekday, temperature normal; v3 adds admissions, census, and patient features.
+#         v4 uses the v3 inputs with P&I stays re-dated along the ILINet trend.
 DATASET_VERSION = "v4"
 DATASET_ROOTS = {"v2": REPO / "results" / "pi_dataset", "v3": REPO / "results" / "pi_dataset" / "v3",
                  "v4": REPO / "results" / "pi_dataset" / "v4"}
@@ -103,12 +98,12 @@ RUN_MATCHED_BUDGET = True         # periodic run with the triggered run's update
 # ----------------------------------------------------------------------------- drift monitor (decision 1)
 # What KSWIN reads each day. Must be known on day t.
 #   "asof"  : P&I count of day t - MONITOR_LAG as known on day t (read from X; no label needed)
-#   "label" : label of each newly arrived sample (one value per arrival, 7 days late in v2)
+#   "label" : label of each newly arrived sample (one value per arrival, 7 days late under the identification rule)
 #   "error" : |forecast error| of each newly arrived sample (7 days late, depends on the model)
-# v2: P&I status is known 7 days after admission, so as-of days t-6..t are 0 and day t-7 is the
-# freshest complete count. (v1 used lag 13, the oldest and most complete partial count.)
+# Under the 7-day identification rule (legacy v2 and active v4), as-of days t-6..t are 0 and
+# day t-7 is the freshest complete count. The v1 discharge-delay build used lag 13 instead.
 MONITOR = "asof"
-MONITOR_LAG = 7                   # 7..LOOKBACK-1 in v2 (0..6 are always 0)
+MONITOR_LAG = 7                   # 7..LOOKBACK-1 for the 7-day identification delay (0..6 are always 0)
 KSWIN = {                         # chosen by kswin_search.py (Week 6 Task 2, run 20261109_1715);
     "window_size": 60,            # was 60 / 14 / 0.005 (feasibility setting) through Week 6 Task 1
     "stat_size": 14,

@@ -94,6 +94,7 @@ def _summary_md(results, events, ds, settings=None, tag=""):
     lines = [f"# Run {tag}".rstrip(), ""]
     if settings:
         mdl = settings.get("MODEL", {})
+        # Older saved config snapshots omitted DATASET_VERSION and used the original v2 dataset.
         lines += [f"Target `{ds['target']['name']}` (days t+{ds['target']['first']}..t+{ds['target']['last']}), "
                   f"dataset {settings.get('DATASET_VERSION', 'v2')}; {mdl.get('units')} units, dropout "
                   f"{mdl.get('dropout')}; {_detector_text(settings)}; window {settings.get('WINDOW_N')}, "

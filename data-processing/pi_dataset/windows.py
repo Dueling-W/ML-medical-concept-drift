@@ -8,8 +8,8 @@ windows.py -- turn the daily tables into training samples.
     split_samples   pre-train set and stream set
 
 Sum targets (Week 6 task 4; config.TARGETS):
-    window_labels   (you write) sum of the label over days t+first .. t+last, per origin
-    split_by_window (you write) pre-train / stream by the whole target window; straddling ones dropped
+    window_labels   sum the label over days t+first .. t+last, per origin
+    split_by_window assign pre-train / stream by the whole target window; drop straddling windows
     target_samples  (given) make_samples' X and origins + window_labels' y, raw counts
     scale_target    (given) mean / SD from the pre-train y of one target; keeps y_raw
 
@@ -244,19 +244,7 @@ def window_labels(label, origins, first, last, label_delay=config.LABEL_DELAY):
     Raise ValueError if first < 1, if last < first, or if any window ends past the last day
     (len(label) - 1); name the first bad origin in the message.
 
-    Pseudo-code:
-        1. check first >= 1 and last >= first
-        2. origins = np.asarray(origins, dtype=int); first_day = origins + first; target_day = origins + last
-        3. if any target_day > len(label) - 1: raise, naming the first such origin
-        4. y[i] = label[first_day[i] : target_day[i] + 1].sum()     (+1: the end is inclusive)
-           (or all at once: c = np.concatenate([[0.0], np.cumsum(label)]); y = c[target_day + 1] - c[first_day])
-        5. label_available = target_day + label_delay
-        6. return the dict (y as float, the three day arrays as int)
-
-    Check by hand: label = np.arange(10.0) (day d has count d), origins [0, 2, 5], first 1, last 3, delay 7
-        windows 1..3, 3..5, 6..8 -> y [6, 12, 21]
-        first_day [1, 3, 6], target_day [3, 5, 8], label_available [10, 12, 15]
-        origin 7 -> window 8..10 ends past day 9 -> ValueError
+    Windows are inclusive at both ends. The first out-of-range origin is named in a ValueError.
     """
 
     if first < 1:
@@ -308,16 +296,7 @@ def split_by_window(samples, pretrain_mask):
     For a one-day target (first_day == target_day) nothing is dropped: same result as split_samples.
     "channels" is a list, not one row per sample: copy it to both as is.
 
-    Pseudo-code:
-        1. if a True comes after a False in pretrain_mask: raise ValueError
-        2. pre = pretrain_mask[samples["target_day"]]
-        3. stream = ~pretrain_mask[samples["first_day"]]
-        4. pick those rows from every array (as in split_samples), channels unchanged
-        5. return (pre dict, stream dict)
-
-    Check by hand: mask = 5 True then 5 False (days 0..9), 3-day windows with
-        first_day [1, 2, 3, 4, 5, 6], target_day [3, 4, 5, 6, 7, 8]
-        pre-train: target_day <= 4 -> rows 0, 1;  stream: first_day >= 5 -> rows 4, 5;  dropped: rows 2, 3
+    A prefix-ordered mask is required. The `channels` metadata is copied unchanged to both sets.
     """
 
     # 1. Validate that pretrain_mask is True on a prefix and False thereafter

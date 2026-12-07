@@ -77,12 +77,12 @@ def run_tests(mod, ds):
         eq((len(u), u[:3], u[-1]), (39, [89, 96, 103], 355), "constant every=7 (count, first 3, last)")
 
     def t_triggered_hand():
-        p = mod.TriggeredPolicy(7, 3, 14)
+        p = mod.TriggeredPolicy(7, 3, 14, delay=0)
         eq(updates(p, {100, 103, 120, 128, 129}), [100, 107, 114, 129, 136, 143], "triggered updates")
         eq(p.episodes, 2, "episodes")
 
     def t_triggered_states():
-        p = mod.TriggeredPolicy(7, 3, 14)
+        p = mod.TriggeredPolicy(7, 3, 14, delay=0)
         states = {}
         for t in days:
             p.should_update(t, t == 100)
@@ -92,14 +92,14 @@ def run_tests(mod, ds):
            "states on days 99, 100, 113, 114, 115, 128, 129")
 
     def t_triggered_m1():
-        eq(updates(mod.TriggeredPolicy(7, 1, 14), {100, 101, 114, 115}), [100, 115], "M=1, C=14 updates")
+        eq(updates(mod.TriggeredPolicy(7, 1, 14, delay=0), {100, 101, 114, 115}), [100, 115], "M=1, C=14 updates")
 
     def t_triggered_quiet():
         eq(updates(mod.TriggeredPolicy(7, 3, 14)), [], "triggered with no alarms")
 
     def t_triggered_late_alarm():
         # an episode that runs past the last stream day just stops
-        eq(updates(mod.TriggeredPolicy(7, 3, 14), {350}), [350], "alarm on day 350")
+        eq(updates(mod.TriggeredPolicy(7, 3, 14, delay=0), {350}), [350], "alarm on day 350")
 
     def t_triggered_delay():
         # delay 30: alarm on 100 -> updates 130, 137, 144; alarms while waiting (110) are ignored;
@@ -117,9 +117,10 @@ def run_tests(mod, ds):
 
     def t_triggered_delay_zero():
         a = updates(mod.TriggeredPolicy(7, 3, 14, delay=0), {100, 129})
-        b = updates(mod.TriggeredPolicy(7, 3, 14), {100, 129})
-        eq(a, b, "delay=0 vs the default")
+        b = updates(mod.TriggeredPolicy(7, 3, 14, delay=cfg.EPISODE["delay"]), {100, 129})
+        assert a != b, "zero-day and configured delays should differ"
         eq(a, [100, 107, 114, 129, 136, 143], "delay=0 updates")
+        eq(b, [107, 114, 121], "configured delay updates")
 
     def t_fresh_objects():
         a, b = mod.TriggeredPolicy(7, 3, 14), mod.TriggeredPolicy(7, 3, 14)

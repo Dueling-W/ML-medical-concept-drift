@@ -4,11 +4,6 @@ config.py -- settings for the P&I dataset pipeline. Settings only, no logic.
 Decisions settled 2026-11-02 (see "P&I Dataset Pipeline -- Design", Decisions section).
 Delay numbers below come from MIMIC-III, all years, adult ICU stays: delay = days from
 ICU INTIME (calendar day) to hospital DISCHTIME (calendar day), when ICD codes are assigned.
-
-    Share of a day's final P&I count known k days later (n = 8,526 P&I stays):
-    k:      0     3     7     14    21    28    30    45    60
-    known:  0.7%  11%   37%   66%   80%   89%   91%   97%   98.5%
-    Median 10 days, p90 30 days; the same in summer and winter.
 """
 from pathlib import Path
 
@@ -48,7 +43,7 @@ WRAP_LOOKBACK = False                   # never reach back past slot 0 (late May
 # Each target is the sum of the daily label over days t+first .. t+last (both inclusive), from origin t.
 # Its label is usable once the window's last day is known: t + last + LABEL_DELAY.
 # Sum targets are not smoothed further: summing already cuts counting noise by sqrt(days).
-# HORIZON above (t+7) is the v2 target and stays for the v2 dataset.
+# HORIZON above is the base one-day t+7 target; sum targets define their own first and last days below.
 #   pre-train / stream (L=14): day1 82 / 268, week 76 / 262, month 53 / 239; windows that straddle
 #   Aug -> Sep are dropped (see windows.split_by_window)
 TARGETS = {
@@ -63,13 +58,13 @@ TARGETS = {
 # so nothing unknown leaks in. The same truncated definition is used for pre-train and stream.
 # Cost: ~9% of P&I stays (the longest) are never counted, and stream labels are ~5 weeks stale.
 #
-# Decision 1b (2026-11-04), replaces decision 1 for v2: "identification" delay model.
+# Decision 1b (2026-11-04): use the identification-delay model (v2 and current v4) instead of discharge coding.
 # P&I status is assumed known IDENTIFICATION_DELAY days after ICU admission (semi-real-time
 # identification from admitting diagnoses / tests), instead of at discharge coding. Then:
 #   label  = full final count of day t+H, usable from day t+H+ID  (LABEL_DELAY = ID)
 #   inputs = day s's full count once s <= t-ID, 0 before (as-of from an identification triangle)
 # "discharge" restores v1: the real discharge-delay triangle, label truncated at 30 days.
-DELAY_MODEL = "identification"          # "identification" (v2) or "discharge" (v1)
+DELAY_MODEL = "identification"          # identification (v2/v4) or discharge (v1)
 IDENTIFICATION_DELAY = 7                # days from ICU admission to P&I status being known
 LABEL_DELAY = IDENTIFICATION_DELAY if DELAY_MODEL == "identification" else 30   # D, days
 LABEL_TRUNCATE_AT_DELAY = True          # y = count known at day t+H+D (the full count under "identification")
