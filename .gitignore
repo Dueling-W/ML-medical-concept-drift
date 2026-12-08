@@ -7,9 +7,19 @@ pre_train_out/*
 /results/pi_dataset/
 /results/feas_out/
 /results/legacy-drift-results/
-/results/temporal_models/
 /pre_train_out/
 /tuning_results/
+
+# Temporal-model details: keep aggregate summary.md files, ignore run-level data and plots
+/results/temporal_models/**/config.json
+/results/temporal_models/**/daily.csv.gz
+/results/temporal_models/**/events.csv
+/results/temporal_models/**/monthly.csv
+/results/temporal_models/**/results.csv
+/results/temporal_models/**/chosen.csv
+/results/temporal_models/**/summary.csv
+/results/temporal_models/**/*.png
+/results/temporal_models/**/weights/
 
 # Local model weights and serialized artifacts (regardless of directory)
 **/weights/
