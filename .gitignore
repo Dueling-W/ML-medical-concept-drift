@@ -18,6 +18,7 @@ pre_train_out/*
 /results/temporal_models/**/results.csv
 /results/temporal_models/**/chosen.csv
 /results/temporal_models/**/summary.csv
+/results/temporal_models/**/*.csv
 /results/temporal_models/**/*.png
 /results/temporal_models/**/weights/
 
