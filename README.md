@@ -10,12 +10,12 @@ Citation: [CDC Flu-View](https://www.cdc.gov/fluview/surveillance/2026-week-46.h
 
 A relevant ML/DL application involves P&I patient load forecasting in real-time. Clear options include training static models on larger datasets (limited adaptability) or constant (e.g., hourly or daily) retraining, which severely increases compute overhead.
 
-This project evalutes the following research question: "When data drift is detected (Fall $\to$ Winter, Winter $\to$ Spring), does retraining an LSTM forecaster recover lost performance.
+This project evalutes the following research question: "When data drift is detected (Fall $\to$ Winter, Winter $\to$ Spring), does retraining an LSTM forecaster recover lost performance?"
 
 ## Study Overview
 
 To answer this research question, a suitable dataset must be selected:
-- We chose the MIMIC-III dataset, found [here](https://physionet.org/content/mimiciii/1.4/).
+- We chose the [MIMIC-III dataset](https://physionet.org/content/mimiciii/1.4/).
 - It contains ICU patient data from the Beth Israel Deaconess Medical Center in Boston, Massachusetts from 2001-2012.
 - Cohort selection was straightforward: only P&I patients (ICD-9 codes 480-488 + 466), adults, and stays lasting longer than 48 hours.
 - Two forecasting horizons were evaluated: weekly (7-day) sum and monthly (30-day) sum. 
